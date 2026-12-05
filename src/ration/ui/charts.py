@@ -20,8 +20,9 @@ BAND = {
     "sales": "rgba(250, 80, 15, 0.16)",
     "usage": "rgba(151, 52, 181, 0.14)",
     "price": "rgba(15, 155, 168, 0.20)",
+    "bake_hours": "rgba(120, 120, 120, 0.18)",
 }
-LINE = {"sales": "#B23A06", "usage": "#7B2A94", "price": "#0B6F78"}
+LINE = {"sales": "#B23A06", "usage": "#7B2A94", "price": "#0B6F78", "bake_hours": "#4A4A4A"}
 EVENT_FILL = "rgba(214, 158, 46, 0.16)"
 RED = "#B42318"
 NEUTRAL_BAR = "#C9B8A3"

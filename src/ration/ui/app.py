@@ -52,7 +52,12 @@ CAPTURES = {
     "NO": ("misses it", "#B42318", "#FDECEA"),
     "UNKNOWN": ("unknown", "#5C6670", "#EEF0F2"),
 }
-KINDS = {"sales": "Sales", "usage": "Ingredient needs", "price": "Purchase prices"}
+KINDS = {
+    "sales": "Sales",
+    "usage": "Ingredient needs",
+    "price": "Purchase prices",
+    "bake_hours": "Bakehouse hours",
+}
 
 CSS = """
 <style>

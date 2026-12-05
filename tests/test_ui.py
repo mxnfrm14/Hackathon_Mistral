@@ -215,3 +215,25 @@ def test_page_shows_calm_when_the_plan_is_no_action(tmp_path, as_of, fake_query,
     assert not at.exception and not at.error
     assert "The signal is calm" in page_text(at)
     assert not [b for b in at.button if b.key == "calm_approve"]
+
+
+def test_a_round_run_on_round1_forecasts_is_readable():
+    """Such a round carries a `bake_hours` series: the dashboard must load it, not skip it."""
+    from ration.ui.contract import Series
+
+    series = Series.model_validate(
+        {
+            "kind": "bake_hours",
+            "item": "all",
+            "issued_at": "2026-12-07T06:00:00+00:00",
+            "model": "timestral",
+            "model_size": "209M",
+            "last_actual_week": "2026-11-23",
+            "actuals": [{"week_start": "2026-11-23", "value": 120.0}],
+            "forecast": [
+                {"week": 1, "target_week": "2026-12-07", "p10": 100.0, "p50": 130.0, "p90": 160.0}
+            ],
+        }
+    )
+    assert series.kind == "bake_hours"
+    assert forecast_chart(series, unit="hours/week", events=[]).data

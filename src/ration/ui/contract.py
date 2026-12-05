@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Verdict = Literal["ACT", "WATCH", "BLOCKED", "CALM"]
 Decision = Literal["ACT", "NO_ACTION"]
-SeriesKind = Literal["sales", "usage", "price"]
+# "bake_hours" only exists in rounds run on round 1's stored forecasts.
+SeriesKind = Literal["sales", "usage", "price", "bake_hours"]
 
 
 class _Model(BaseModel):
@@ -226,5 +227,7 @@ class RoundRun(_Model):
     def unit(self, kind: str, item: str) -> str:
         if kind == "sales":
             return "units/week"
+        if kind == "bake_hours":
+            return "hours/week"
         unit = (self.ingredient(item) or CatalogItem(name=item)).unit or "kg"
         return f"€/{unit}" if kind == "price" else f"{unit}/week"
