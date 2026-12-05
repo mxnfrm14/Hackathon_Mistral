@@ -35,6 +35,9 @@ class MemoryStore:
 
 
 class ClickHouseStore:
+    """Instantiate it BEFORE `BakeryData`: the constructor runs sql/004, which also creates the
+    `stock_levels` table that `BakeryData.stock_levels()` reads (order dependency)."""
+
     def __init__(self) -> None:
         db.run_sql_file(SQL_FILE)  # idempotent: CREATE TABLE IF NOT EXISTS
 

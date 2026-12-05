@@ -45,6 +45,9 @@ def _connect(database: str | None) -> Client:
         password=s.clickhouse_password,
         database=database,
         secure=s.clickhouse_secure,
+        # No server session: agents query from several threads on this one shared client, and a
+        # session id makes ClickHouse reject concurrent queries. No temp tables are used.
+        autogenerate_session_id=False,
     )
 
 

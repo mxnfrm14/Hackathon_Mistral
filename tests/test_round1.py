@@ -215,3 +215,65 @@ def test_store_keeps_null_cost(monkeypatch):
     monkeypatch.setattr(store_mod.db, "run_sql_file", lambda p: 0)
     store_mod.ClickHouseStore().write_agent_runs([{"cost_usd": 0.1}, {"cost_usd": None}])
     assert seen["agent_runs"]["cost_usd"].tolist() == [0.1, None]
+
+
+class _BoomLLM:
+    model = "boom"
+
+    def complete(self, messages, tools=None, json_mode=False):
+        raise RuntimeError("mistral 503")
+
+
+def test_non_agent_error_is_recorded_and_round_continues(as_of, data):
+    class Mixed:
+        model = "mixed"
+
+        def __init__(self):
+            self.ok = ScriptedLLM({"events": script("events", [("ingredient_kg", "butter", "ok")])})
+
+        def complete(self, messages, tools=None, json_mode=False):
+            if "You are the market agent" in messages[0]["content"]:
+                raise RuntimeError("mistral 503")
+            return self.ok.complete(messages, tools, json_mode)
+
+    store = MemoryStore()
+    res = run_round1(as_of, Mixed(), data, store, Spy(), agents=["market", "events"])
+    assert "RuntimeError: mistral 503" in res.errors["market"]
+    assert "events" in res.plans
+    assert [r["status"] for r in store.agent_runs] == ["error", "ok"]
+
+
+def test_concurrent_lazy_loads_run_once(as_of, fake_query):
+    import threading
+    import time
+
+    inside = 0
+    max_inside = 0
+    calls = []
+    guard = threading.Lock()
+
+    def query(sql, parameters=None):
+        nonlocal inside, max_inside
+        with guard:
+            inside += 1
+            max_inside = max(max_inside, inside)
+            calls.append(sql)
+        time.sleep(0.05)  # widen the race window
+        try:
+            return fake_query(sql, parameters)
+        finally:
+            with guard:
+                inside -= 1
+
+    d = BakeryData(as_of, query=query)
+    threads = [
+        threading.Thread(target=f)
+        for f in (d._all_sales, d._all_sales, lambda: d._observations("butter")) * 2
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert max_inside == 1  # a shared session would raise on concurrent entry
+    assert sum("sales_app_daily" in c for c in calls) == 1
+    assert sum("butter_pricing" in c for c in calls) == 1

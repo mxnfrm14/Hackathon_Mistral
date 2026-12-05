@@ -6,8 +6,25 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from mistralai.client.utils import BackoffStrategy, RetryConfig
+
 from ration.config import get_settings
 from ration.llm import get_mistral, text
+
+RETRY_STATUS_CODES = ["429", "500", "502", "503", "504"]
+
+
+def default_retry_config() -> RetryConfig:
+    """SDK-level retry: exponential backoff (1 s -> 20 s, 2 min budget) on 429/5xx and
+    connection errors. Single place so tests can pin it."""
+    return RetryConfig(
+        "backoff",
+        BackoffStrategy(
+            initial_interval=1_000, max_interval=20_000, exponent=2.0, max_elapsed_time=120_000
+        ),
+        retry_connection_errors=True,
+        status_codes_override=RETRY_STATUS_CODES,
+    )
 
 
 @dataclass
@@ -50,11 +67,12 @@ class MistralLLM:
     """Thin adapter over the Mistral SDK (client from `ration.llm.get_mistral`)."""
 
     def __init__(
-        self, model: str | None = None, temperature: float = 0.2, timeout_ms: int = 60_000
+        self, model: str | None = None, temperature: float = 0.2, timeout_ms: int | None = None
     ):
-        self.model = model or get_settings().mistral_model
+        settings = get_settings()
+        self.model = model or settings.mistral_model
         self.temperature = temperature
-        self.timeout_ms = timeout_ms
+        self.timeout_ms = timeout_ms if timeout_ms is not None else settings.mistral_timeout_ms
 
     def complete(
         self, messages: list[dict], tools: list[dict] | None = None, json_mode: bool = False
@@ -64,6 +82,7 @@ class MistralLLM:
             "messages": messages,
             "temperature": self.temperature,
             "timeout_ms": self.timeout_ms,
+            "retries": default_retry_config(),
         }
         if tools:
             kwargs["tools"] = tools

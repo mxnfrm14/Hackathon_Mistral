@@ -7,6 +7,7 @@ their own `issued_at`; price rows are published 7 days after the observation dat
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable
 
 import pandas as pd
@@ -153,9 +154,15 @@ class BakeryData:
         self._query = query
         self._sales: pd.DataFrame | None = None
         self._prices: dict[str, pd.DataFrame] = {}
+        # Agents run in parallel threads: each lazy load must happen once, not concurrently.
+        self._lock = threading.RLock()
 
     # --- sales ------------------------------------------------------------------------------
     def _all_sales(self) -> pd.DataFrame:
+        with self._lock:
+            return self._load_sales()
+
+    def _load_sales(self) -> pd.DataFrame:
         if self._sales is None:
             raw = self._query(
                 "SELECT sale_date, article, units, is_open, origin, event, issued_at "
@@ -218,6 +225,10 @@ class BakeryData:
             raise KeyError(f"unknown ingredient {ingredient!r}; valid: {sorted(PRICE_SOURCES)}")
 
     def _observations(self, ingredient: str) -> pd.DataFrame:
+        with self._lock:
+            return self._load_observations(ingredient)
+
+    def _load_observations(self, ingredient: str) -> pd.DataFrame:
         if ingredient not in self._prices:
             table, parser = PRICE_SOURCES[ingredient]
             raw = self._query(f"SELECT * FROM {table}", None)

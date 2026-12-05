@@ -171,6 +171,42 @@ def _forecast_one(
     return row, rows
 
 
+def _process_series(
+    key: str,
+    entry: dict,
+    cache: dict[tuple[str, str], Series],
+    data: BakeryData,
+    as_of: pd.Timestamp,
+    decision_week,
+    forecaster: Forecaster,
+    run_id: str,
+    issued_at: datetime,
+) -> tuple[dict, list[dict]]:
+    """Build (memoised) and forecast one series; an unbuildable series becomes a failed row."""
+    ck = (entry["kind"], entry["target"])
+    try:
+        if ck not in cache:
+            cache[ck] = build_series(data, *ck)
+    except Exception as exc:  # an unbuildable series must not abort the round
+        row = {
+            "run_id": run_id,
+            "series_key": key,
+            "kind": entry["kind"],
+            "target": entry["target"],
+            "requested_by": entry["requested_by"],
+            "reasons": entry["reasons"],
+            "status": "failed",
+            "detail": f"build_series {type(exc).__name__}: {exc}",
+            "n_history": 0,
+            "last_known_week": None,
+            "unmapped_unit_share": 0.0,
+            "simulated_share": 0.0,
+            "is_assumption_based": 0,
+        }
+        return row, []
+    return _forecast_one(key, entry, cache[ck], as_of, decision_week, forecaster, run_id, issued_at)
+
+
 def run_round1(
     as_of: pd.Timestamp,
     llm: LLMClient,
@@ -200,8 +236,10 @@ def run_round1(
                 session_id=run_id,
                 forced_fields={"agent": name},
             )
-        except AgentError as exc:
-            return exc
+        except Exception as exc:  # one agent failing (API error, tool bug...) must not abort
+            return (
+                exc if isinstance(exc, AgentError) else AgentError(f"{type(exc).__name__}: {exc}")
+            )
 
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         outcomes = dict(zip(names, pool.map(run_one, names), strict=True))
@@ -256,38 +294,40 @@ def run_round1(
     cache: dict[tuple[str, str], Series] = {}
     request_rows: list[dict] = []
     forecast_rows: list[dict] = []
-    with tracing.agent_trace("round1.orchestrator", session_id=run_id):
+    total_cost = sum(costs) if costs else None
+    with tracing.agent_trace(
+        "round1.orchestrator", session_id=run_id, input={"run_id": run_id, "series": list(merged)}
+    ) as root:
         if tracing.enabled() and (tid := tracing.current_trace_id()):
             trace_ids["orchestrator"] = tid
         for key, entry in merged.items():
-            ck = (entry["kind"], entry["target"])
-            try:
-                if ck not in cache:
-                    cache[ck] = build_series(data, *ck)
-            except Exception as exc:  # an unbuildable series must not abort the round
-                request_rows.append(
-                    {
-                        "run_id": run_id,
-                        "series_key": key,
-                        "kind": entry["kind"],
-                        "target": entry["target"],
-                        "requested_by": entry["requested_by"],
-                        "reasons": entry["reasons"],
-                        "status": "failed",
-                        "detail": f"build_series {type(exc).__name__}: {exc}",
-                        "n_history": 0,
-                        "last_known_week": None,
-                        "unmapped_unit_share": 0.0,
-                        "simulated_share": 0.0,
-                        "is_assumption_based": 0,
-                    }
+            with tracing.span(
+                f"round1.forecast.{key}",
+                as_type="tool",
+                input={"requested_by": entry["requested_by"]},
+            ) as obs:
+                row, rows = _process_series(
+                    key, entry, cache, data, as_of, decision_week, forecaster, run_id, issued_at
                 )
-                continue
-            row, rows = _forecast_one(
-                key, entry, cache[ck], as_of, decision_week, forecaster, run_id, issued_at
-            )
+                if obs is not None:
+                    obs.update(
+                        output={"status": row["status"], "detail": row["detail"], "rows": len(rows)}
+                    )
             request_rows.append(row)
             forecast_rows.extend(rows)
+        if root is not None:
+            by_status: dict[str, int] = {}
+            for r in request_rows:
+                by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+            root.update(
+                output={
+                    "run_id": run_id,
+                    "agents": {n: ("error" if n in errors else "ok") for n in names},
+                    "series_by_status": by_status,
+                    "forecast_rows": len(forecast_rows),
+                    "cost_usd": total_cost,
+                }
+            )
 
     store.write_agent_runs(run_rows)
     store.write_requests(request_rows)
@@ -300,7 +340,7 @@ def run_round1(
         errors=errors,
         requests=request_rows,
         forecasts=pd.DataFrame(forecast_rows, columns=FORECAST_COLUMNS),
-        cost_usd=sum(costs) if costs else None,
+        cost_usd=total_cost,
         trace_ids=trace_ids,
     )
 
@@ -316,8 +356,11 @@ def main(argv: list[str] | None = None) -> None:
         else default_as_of()
     )
     agents = [a.strip() for a in args.agents.split(",")] if args.agents else None
+    # Order matters: ClickHouseStore() creates the tables (incl. stock_levels) that BakeryData
+    # reads later, so the store is built first.
+    store = ClickHouseStore()
     data = BakeryData(as_of)
-    res = run_round1(as_of, MistralLLM(), data, ClickHouseStore(), agents=agents)
+    res = run_round1(as_of, MistralLLM(), data, store, agents=agents)
     print(f"run_id: {res.run_id}\nas_of:  {as_of.isoformat()}")
     for name in agents or ROUND1_SPECS:
         print(f"agent {name}: " + (f"ERROR {res.errors[name]}" if name in res.errors else "ok"))

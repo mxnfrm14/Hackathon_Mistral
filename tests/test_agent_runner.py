@@ -133,3 +133,37 @@ def test_scripted_by_name_in_parallel_threads(scripted_llm):
     assert results["alpha"].tool_log[0]["result"] == {"sum": 2}
     assert results["beta"].output.answer == "B"
     assert results["beta"].tool_log[0]["result"] == {"sum": 4}
+
+
+def test_llm_exception_marks_root_error_and_propagates(monkeypatch):
+    from ration.agents import runner
+
+    class Obs:
+        def __init__(self):
+            self.updates = []
+
+        def update(self, **kw):
+            self.updates.append(kw)
+
+    obs = Obs()
+
+    @__import__("contextlib").contextmanager
+    def fake_trace(*a, **k):
+        yield obs
+
+    monkeypatch.setattr(runner, "agent_trace", fake_trace)
+
+    class Boom:
+        model = "boom"
+
+        def complete(self, *a, **k):
+            raise RuntimeError("api down")
+
+    from ration.agents.round1 import ROUND1_SPECS
+    from ration.agents.tools import ROUND1_TOOLS
+
+    spec = next(iter(ROUND1_SPECS.values()))
+    with pytest.raises(RuntimeError):
+        runner.run_agent(spec, "t", Boom(), ROUND1_TOOLS, None, session_id="s")
+    assert obs.updates[-1]["level"] == "ERROR"
+    assert "api down" in obs.updates[-1]["status_message"]

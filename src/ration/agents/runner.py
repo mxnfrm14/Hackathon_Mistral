@@ -171,7 +171,11 @@ def run_agent(
             with span(
                 f"{spec.name}.llm", as_type="generation", model=llm.model, input=messages
             ) as gen:
-                reply = llm.complete(messages, tools=tools or None)
+                try:
+                    reply = llm.complete(messages, tools=tools or None)
+                except Exception as exc:
+                    update_root(level="ERROR", status_message=f"{type(exc).__name__}: {exc}")
+                    raise
                 cost = compute_cost(
                     reply.usage.get("input", 0), reply.usage.get("output", 0), settings, llm.model
                 )

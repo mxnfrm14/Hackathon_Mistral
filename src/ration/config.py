@@ -101,6 +101,7 @@ class Settings:
     # Mistral
     mistral_api_key: str | None
     mistral_model: str
+    mistral_timeout_ms: int  # per-request timeout of the chat calls (reasoning models are slow)
     # Prices in USD per million tokens for `mistral_model` (Langfuse shows costs in USD).
     # From docs.mistral.ai/inference/pricing; when unset, no cost is sent to Langfuse.
     mistral_price_input_per_mtok: float | None
@@ -141,6 +142,7 @@ def get_settings() -> Settings:
     return Settings(
         mistral_api_key=_env("MISTRAL_API_KEY"),
         mistral_model=_env("MISTRAL_MODEL", "mistral-large-latest"),
+        mistral_timeout_ms=int(_env("MISTRAL_TIMEOUT_MS", "180000")),
         mistral_price_input_per_mtok=_env_float("MISTRAL_PRICE_INPUT_PER_MTOK"),
         mistral_price_output_per_mtok=_env_float("MISTRAL_PRICE_OUTPUT_PER_MTOK"),
         langfuse_public_key=_env("LANGFUSE_PUBLIC_KEY"),
