@@ -182,9 +182,7 @@ def test_a_flat_frame_gives_the_same_saving_at_every_quantile(
 
 
 def test_mixed_variables_are_refused(spread_frame: pd.DataFrame) -> None:
-    mixed = pd.concat(
-        [spread_frame, spread_frame.assign(variable="demand_kg")], ignore_index=True
-    )
+    mixed = pd.concat([spread_frame, spread_frame.assign(variable="demand_kg")], ignore_index=True)
     with pytest.raises(ValueError, match="mix variables"):
         plan_cost([(0, 1.0)], mixed)
 

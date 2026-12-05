@@ -163,8 +163,10 @@ def test_residuals_method_floors_a_band_that_would_go_negative() -> None:
 
 def test_calibrator_pools_horizons_when_a_single_one_is_thin() -> None:
     """An 8-week horizon can borrow the shape of its siblings, not their count."""
-    errors = {("flour", "demand_kg", step): np.arange(float(step), float(step) + 13.0)
-              for step in range(1, 4)}
+    errors = {
+        ("flour", "demand_kg", step): np.arange(float(step), float(step) + 13.0)
+        for step in range(1, 4)
+    }
     calibrator = ResidualCalibrator(errors=errors)
     band = calibrator.band("flour", "demand_kg", 8)
     assert not band.degraded
@@ -172,9 +174,7 @@ def test_calibrator_pools_horizons_when_a_single_one_is_thin() -> None:
 
 
 def test_calibrator_ignores_a_series_it_has_never_seen() -> None:
-    calibrator = ResidualCalibrator(
-        errors={("flour", "demand_kg", 1): np.arange(20.0)}
-    )
+    calibrator = ResidualCalibrator(errors={("flour", "demand_kg", 1): np.arange(20.0)})
     band = calibrator.band("leeks", "demand_kg", 1)
     assert band.degraded
 

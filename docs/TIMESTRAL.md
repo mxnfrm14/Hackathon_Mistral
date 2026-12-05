@@ -50,13 +50,13 @@ It implements the same `ForecastClient` interface as the baselines (`Persistence
 import pandas as pd
 from ration.forecast.timestral import TimestralForecastClient
 
-client = TimestralForecastClient(history)                      # with the event calendar
+client = TimestralForecastClient(history)  # with the event calendar
 # client = TimestralForecastClient(history, use_events=False)  # without it
 
 forecast = client.forecast(
     product="flour",
-    variable="demand_kg",                              # or "purchase_price_eur"
-    issued_at=pd.Timestamp("2025-12-01", tz="UTC"),    # decision instant, must be UTC-aware
+    variable="demand_kg",  # or "purchase_price_eur"
+    issued_at=pd.Timestamp("2025-12-01", tz="UTC"),  # decision instant, must be UTC-aware
     horizon_weeks=8,
 )
 ```
@@ -99,7 +99,7 @@ To forecast another series, such as baguettes sold in units, add it there.
 from ration.observability.tracing import agent_trace, flush
 
 with agent_trace("yield_agent", session_id=run_id):
-    forecast = client.forecast("flour", "demand_kg", as_of, 8)   # traced
+    forecast = client.forecast("flour", "demand_kg", as_of, 8)  # traced
 flush()
 ```
 
@@ -114,18 +114,18 @@ from ration.forecast.timestral import forecast_series
 
 r = forecast_series([300, 320, None, 330, 340], prediction_length=4)
 
-r.median            # [p50 week 1, ..., p50 week 4]
-r.quantile(0.1)     # P10 path
-r.quantile(0.9)     # P90 path
-r.quantile_levels   # (0.01, 0.05, 0.1, ..., 0.95, 0.99): 21 levels
+r.median  # [p50 week 1, ..., p50 week 4]
+r.quantile(0.1)  # P10 path
+r.quantile(0.9)  # P90 path
+r.quantile_levels  # (0.01, 0.05, 0.1, ..., 0.95, 0.99): 21 levels
 ```
 
 With covariates, give one row per indicator. Each row needs `len(values) + prediction_length`
 values:
 
 ```python
-values = [300, 320, 310, 330, 340]                      # T = 5
-flags  = [[0, 0, 0, 0, 0,   0, 1, 0, 0]]                # T + 4 = 9: event in forecast week 2
+values = [300, 320, 310, 330, 340]  # T = 5
+flags = [[0, 0, 0, 0, 0, 0, 1, 0, 0]]  # T + 4 = 9: event in forecast week 2
 r = forecast_series(values, 4, known_covariates=flags)
 ```
 
@@ -225,7 +225,7 @@ weekly_event_features([date(2025, 12, 22), date(2025, 12, 29)])
 # 2025-12-22  0.0             0.0         0.0     0.0          1.0        1.0           1.0
 # 2025-12-29  1.0             0.0         0.0     0.0          0.0        1.0           1.0
 
-events_in_horizon(date(2025, 12, 1), 8)   # events in the next 8 weeks, for agent prompts
+events_in_horizon(date(2025, 12, 1), 8)  # events in the next 8 weeks, for agent prompts
 ```
 
 Not included yet: school holidays and the August closure, which need outside data or the

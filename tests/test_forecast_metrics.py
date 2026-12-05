@@ -39,14 +39,46 @@ def _scored(**overrides: object) -> pd.DataFrame:
     """A small scored frame: two models, one product, two horizons."""
     rows = [
         # reference model is deliberately worse than the main model here.
-        dict(model="main", product="leeks", variable="demand_kg", horizon_weeks=1,
-             actual=10.0, p10=8.0, p50=10.0, p90=12.0),
-        dict(model="main", product="leeks", variable="demand_kg", horizon_weeks=2,
-             actual=11.0, p10=9.0, p50=11.0, p90=13.0),
-        dict(model="seasonal_naive", product="leeks", variable="demand_kg", horizon_weeks=1,
-             actual=10.0, p10=9.0, p50=13.0, p90=15.0),
-        dict(model="seasonal_naive", product="leeks", variable="demand_kg", horizon_weeks=2,
-             actual=11.0, p10=10.0, p50=15.0, p90=17.0),
+        dict(
+            model="main",
+            product="leeks",
+            variable="demand_kg",
+            horizon_weeks=1,
+            actual=10.0,
+            p10=8.0,
+            p50=10.0,
+            p90=12.0,
+        ),
+        dict(
+            model="main",
+            product="leeks",
+            variable="demand_kg",
+            horizon_weeks=2,
+            actual=11.0,
+            p10=9.0,
+            p50=11.0,
+            p90=13.0,
+        ),
+        dict(
+            model="seasonal_naive",
+            product="leeks",
+            variable="demand_kg",
+            horizon_weeks=1,
+            actual=10.0,
+            p10=9.0,
+            p50=13.0,
+            p90=15.0,
+        ),
+        dict(
+            model="seasonal_naive",
+            product="leeks",
+            variable="demand_kg",
+            horizon_weeks=2,
+            actual=11.0,
+            p10=10.0,
+            p50=15.0,
+            p90=17.0,
+        ),
     ]
     frame = pd.DataFrame(rows)
     for column, value in overrides.items():
@@ -65,8 +97,14 @@ def test_score_by_horizon_has_one_row_per_combination() -> None:
     table = score_by_horizon(_scored())
     assert len(table) == 4, "2 models x 2 horizons"
     assert set(table.columns) >= {
-        "model", "product", "variable", "horizon_weeks",
-        "mae", "pinball_total", "coverage", "n_scored",
+        "model",
+        "product",
+        "variable",
+        "horizon_weeks",
+        "mae",
+        "pinball_total",
+        "coverage",
+        "n_scored",
     }
 
 
@@ -178,9 +216,7 @@ def test_blind_start_week_points_at_the_first_blind_week() -> None:
 
 def test_drop_blind_rows_removes_the_sealed_window(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(BLIND_ENV_VAR, raising=False)
-    weeks = [
-        pd.Timestamp("2022-01-03").date() + pd.Timedelta(weeks=step) for step in range(157)
-    ]
+    weeks = [pd.Timestamp("2022-01-03").date() + pd.Timedelta(weeks=step) for step in range(157)]
     scored = pd.DataFrame(
         {
             "model": ["main"] * 3,
@@ -203,9 +239,7 @@ def test_drop_blind_rows_keeps_everything_when_unsealed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(BLIND_ENV_VAR, "1")
-    weeks = [
-        pd.Timestamp("2022-01-03").date() + pd.Timedelta(weeks=step) for step in range(157)
-    ]
+    weeks = [pd.Timestamp("2022-01-03").date() + pd.Timedelta(weeks=step) for step in range(157)]
     scored = pd.DataFrame(
         {
             "target_week": [weeks[10], weeks[140]],

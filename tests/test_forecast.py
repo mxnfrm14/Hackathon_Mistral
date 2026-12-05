@@ -73,9 +73,7 @@ def origin(market: pd.DataFrame) -> pd.Timestamp:
 def test_every_baseline_honours_the_frame_contract(
     client_class, variable: str, method: str, market: pd.DataFrame, origin: pd.Timestamp
 ) -> None:
-    frame = client_class(market, method=method).forecast(
-        "strawberries", variable, origin, HORIZON
-    )
+    frame = client_class(market, method=method).forecast("strawberries", variable, origin, HORIZON)
 
     assert list(frame.columns) == list(FORECAST_COLUMNS)
     assert len(frame) == HORIZON
@@ -168,9 +166,7 @@ def test_seasonal_naive_repeats_last_year_under_native(
         assert row.p50 == pytest.approx(float(known[last_year]))
 
 
-def test_residual_calibration_shifts_the_median(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
+def test_residual_calibration_shifts_the_median(market: pd.DataFrame, origin: pd.Timestamp) -> None:
     """Under ``residuals`` the median is bias-corrected, so it may move.
 
     Asserted as a difference rather than a value: persistence on a seasonal
@@ -196,9 +192,7 @@ def test_naive_datetime_is_rejected(market: pd.DataFrame) -> None:
         )
 
 
-def test_unknown_variable_is_rejected(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
+def test_unknown_variable_is_rejected(market: pd.DataFrame, origin: pd.Timestamp) -> None:
     with pytest.raises(ValueError, match="unknown variable"):
         PersistenceClient(market).forecast("leeks", "price_eur", origin, HORIZON)
 
@@ -235,16 +229,12 @@ def test_frame_validator_rejects_a_target_in_a_finished_week() -> None:
     legitimately forecasts it, and the team's Timestral client does exactly that.
     """
     with pytest.raises(ValueError, match="must not precede the decision week"):
-        validate_forecast_frame(
-            _frame(target_week=pd.Timestamp("2022-12-26").date()), 1
-        )
+        validate_forecast_frame(_frame(target_week=pd.Timestamp("2022-12-26").date()), 1)
 
 
 def test_frame_validator_allows_a_target_in_the_decision_week() -> None:
     """The current week is not yet observed, so forecasting it is legitimate."""
-    frame = validate_forecast_frame(
-        _frame(target_week=pd.Timestamp("2023-01-02").date()), 1
-    )
+    frame = validate_forecast_frame(_frame(target_week=pd.Timestamp("2023-01-02").date()), 1)
     assert frame["target_week"].iloc[0] == pd.Timestamp("2023-01-02").date()
 
 
@@ -274,9 +264,7 @@ def test_frame_validator_rejects_an_unknown_source() -> None:
         validate_forecast_frame(_frame(source="made_up"), 1)
 
 
-def test_points_round_trip_through_the_frame(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
+def test_points_round_trip_through_the_frame(market: pd.DataFrame, origin: pd.Timestamp) -> None:
     frame = SeasonalNaiveClient(market, method="native").forecast(
         "leeks", "demand_kg", origin, HORIZON
     )
@@ -286,9 +274,7 @@ def test_points_round_trip_through_the_frame(
 
     rebuilt = frame_from_points(points)
     assert list(rebuilt.columns) == list(FORECAST_COLUMNS)
-    pd.testing.assert_frame_equal(
-        rebuilt.reset_index(drop=True), frame.reset_index(drop=True)
-    )
+    pd.testing.assert_frame_equal(rebuilt.reset_index(drop=True), frame.reset_index(drop=True))
 
 
 def test_quantile_method_defaults_to_residuals(monkeypatch: pytest.MonkeyPatch) -> None:

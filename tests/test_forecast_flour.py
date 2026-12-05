@@ -139,9 +139,9 @@ def test_expected_depth_stays_a_fraction(market: pd.DataFrame) -> None:
 
 def test_read_promo_log_normalises_percentages(tmp_path) -> None:
     path = tmp_path / "metro_promos.csv"
-    pd.DataFrame(
-        {"week_start": ["2024-03-04", "2024-03-11"], "discount": [20.0, 15.0]}
-    ).to_csv(path, index=False)
+    pd.DataFrame({"week_start": ["2024-03-04", "2024-03-11"], "discount": [20.0, 15.0]}).to_csv(
+        path, index=False
+    )
 
     log = read_promo_log(path)
     assert list(log["discount"]) == pytest.approx([0.20, 0.15])
@@ -149,9 +149,7 @@ def test_read_promo_log_normalises_percentages(tmp_path) -> None:
 
 def test_read_promo_log_accepts_a_depth_column(tmp_path) -> None:
     path = tmp_path / "metro_promos.csv"
-    pd.DataFrame(
-        {"week_start": ["2024-03-04"], "depth": [0.18]}
-    ).to_csv(path, index=False)
+    pd.DataFrame({"week_start": ["2024-03-04"], "depth": [0.18]}).to_csv(path, index=False)
 
     assert read_promo_log(path)["discount"].iloc[0] == pytest.approx(0.18)
 
@@ -191,9 +189,7 @@ def test_regime_client_applies_the_expected_depth(market: pd.DataFrame) -> None:
     # Ask for the depth the client itself would have used, i.e. from the
     # calendar learned on the weeks this decision can see.
     visible_last = client.visible_weeks(origin)[-1]
-    depths = np.array(
-        [client.expected_depth(week, visible_last) for week in frame["target_week"]]
-    )
+    depths = np.array([client.expected_depth(week, visible_last) for week in frame["target_week"]])
     undiscounted = base.forecast(FLOUR, PRICE, origin, HORIZON)["p50"].to_numpy()
     expected = undiscounted * (1.0 - depths)
     np.testing.assert_allclose(np.sort(frame["p50"].to_numpy()), np.sort(expected))
@@ -226,9 +222,7 @@ def test_regime_client_honours_the_frame_contract(market: pd.DataFrame) -> None:
     assert (frame["p50"] <= frame["p90"]).all()
 
 
-def test_known_promo_log_overrides_the_predicted_depth(
-    market: pd.DataFrame, tmp_path
-) -> None:
+def test_known_promo_log_overrides_the_predicted_depth(market: pd.DataFrame, tmp_path) -> None:
     """A promotion the team was told about is read, not forecast."""
     origin = _origin(market)
     base = PersistenceClient(market)
@@ -239,9 +233,7 @@ def test_known_promo_log_overrides_the_predicted_depth(
     target = frame["target_week"].iloc[0]
 
     path = tmp_path / "metro_promos.csv"
-    pd.DataFrame(
-        {"week_start": [target.isoformat()], "discount": [0.25]}
-    ).to_csv(path, index=False)
+    pd.DataFrame({"week_start": [target.isoformat()], "discount": [0.25]}).to_csv(path, index=False)
 
     with_log = FlourRegimeClient(
         base_client=base, history=market, name="persistence", promo_path=path

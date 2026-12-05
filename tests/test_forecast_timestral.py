@@ -86,9 +86,7 @@ def history(weeks: list[str], values: list[float]) -> pd.DataFrame:
         {
             "product": FLOUR,
             "week_start": week_start,
-            "issued_at": [
-                pd.Timestamp(w, tz="UTC") + pd.Timedelta(hours=6) for w in weeks
-            ],
+            "issued_at": [pd.Timestamp(w, tz="UTC") + pd.Timedelta(hours=6) for w in weeks],
             "demand_kg": values,
             "price_eur": values,
         }
@@ -97,9 +95,7 @@ def history(weeks: list[str], values: list[float]) -> pd.DataFrame:
 
 @pytest.fixture
 def hist() -> pd.DataFrame:
-    return history(
-        ["2025-01-06", "2025-01-13", "2025-01-20", "2025-01-27"], [10, 20, 30, 40]
-    )
+    return history(["2025-01-06", "2025-01-13", "2025-01-20", "2025-01-27"], [10, 20, 30, 40])
 
 
 @pytest.fixture
@@ -124,9 +120,7 @@ def test_the_team_client_is_importable_so_the_case_is_a() -> None:
     assert team_client_class() is TimestralForecastClient
     report = describe_case()
     assert report["case"] == "A"
-    assert report["teammate_adapter"] == (
-        "ration.forecast.timestral." + TEAM_CLIENT_ATTRIBUTE
-    )
+    assert report["teammate_adapter"] == ("ration.forecast.timestral." + TEAM_CLIENT_ATTRIBUTE)
     assert report["starter_kit_present"] is True
 
 
@@ -155,9 +149,7 @@ def test_default_client_is_the_adapter_on_case_a(hist: pd.DataFrame) -> None:
 def test_default_client_falls_back_to_the_stub_without_the_team_client(
     hist: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "ration.forecast.timestral_adapter.team_client_class", lambda: None
-    )
+    monkeypatch.setattr("ration.forecast.timestral_adapter.team_client_class", lambda: None)
     assert isinstance(default_client(hist), StubForecastClient)
 
 
@@ -189,9 +181,7 @@ def test_the_numbers_are_copied_not_recomputed(hist, origin) -> None:
     """The adapter must not alter a single quantile the model produced."""
     team = TimestralForecastClient(hist, use_events=False, http=fake_api([]))
     core = team.forecast(FLOUR, PRICE, origin, HORIZON)
-    enriched = TimestralAdapter(hist, client=team).forecast(
-        FLOUR, PRICE, origin, HORIZON
-    )
+    enriched = TimestralAdapter(hist, client=team).forecast(FLOUR, PRICE, origin, HORIZON)
 
     for column in CORE_COLUMNS:
         np.testing.assert_allclose(
@@ -207,9 +197,7 @@ def test_native_quantiles_survive_the_adapter(hist, origin) -> None:
 
     # The fake API's band is wide by construction, so a re-derived gaussian band
     # would be visibly narrower.
-    enriched = TimestralAdapter(hist, client=team).forecast(
-        FLOUR, PRICE, origin, HORIZON
-    )
+    enriched = TimestralAdapter(hist, client=team).forecast(FLOUR, PRICE, origin, HORIZON)
     np.testing.assert_allclose(enriched["p10"], core["p10"])
     np.testing.assert_allclose(enriched["p90"], core["p90"])
     assert (enriched["p90"] - enriched["p10"]).gt(0).all()
@@ -222,9 +210,7 @@ def test_a_calibrator_is_accepted_but_not_applied(hist, origin) -> None:
     def team() -> TimestralForecastClient:
         return TimestralForecastClient(hist, use_events=False, http=fake_api([]))
 
-    with_calibrator = TimestralAdapter(
-        hist, client=team(), calibrator=ResidualCalibrator()
-    )
+    with_calibrator = TimestralAdapter(hist, client=team(), calibrator=ResidualCalibrator())
     without = TimestralAdapter(hist, client=team())
     pd.testing.assert_frame_equal(
         with_calibrator.forecast(FLOUR, PRICE, origin, HORIZON),
@@ -310,9 +296,7 @@ def test_an_api_error_is_reported_against_the_client(hist, origin) -> None:
 def test_the_adapter_refuses_to_invent_a_client_when_none_exists(
     hist: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "ration.forecast.timestral_adapter.team_client_class", lambda: None
-    )
+    monkeypatch.setattr("ration.forecast.timestral_adapter.team_client_class", lambda: None)
     with pytest.raises(ImportError, match="not on case A"):
         TimestralAdapter(hist)
 

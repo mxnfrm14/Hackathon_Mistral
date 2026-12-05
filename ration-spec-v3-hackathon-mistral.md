@@ -269,8 +269,9 @@ Volumétrie : 10 produits × 2 canaux + demande, 3 ans, vintages hebdomadaires.
 ### 6.1 Interface
 ```python
 class ForecastClient(Protocol):
-    def forecast(self, product: str, variable: str, issued_at: datetime,
-                 horizon_weeks: int = 8) -> pd.DataFrame:
+    def forecast(
+        self, product: str, variable: str, issued_at: datetime, horizon_weeks: int = 8
+    ) -> pd.DataFrame:
         """Returns columns: target_week, p10, p50, p90. Uses only data with issued_at <= given."""
 ```
 - `TimestralClient` : cibles `demand_kg` et `purchase_price_eur`, 8 semaines, quantiles, par produit. Le stock initial et les achats planifiés connus sont ajoutés en flux déterministe.
