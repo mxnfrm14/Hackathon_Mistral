@@ -1,0 +1,297 @@
+"""Round 1: specialist agents plan which series Timestral must forecast; the code forecasts them.
+
+Agents never forecast and never decide. Their requests are merged by series, each series is built
+leak-free from `BakeryData` (data with `issued_at <= as_of`), forecast once, and stored.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+
+from ration.agents.calcs import upcoming_events
+from ration.agents.data import BakeryData, default_as_of
+from ration.agents.llm_client import LLMClient, MistralLLM
+from ration.agents.roles import ROUND1_SPECS
+from ration.agents.runner import AgentError, run_agent
+from ration.agents.schemas import ForecastPlan
+from ration.agents.series import Series, build_series, is_stale, series_key
+from ration.agents.store import ClickHouseStore, Store
+from ration.agents.tools import ROUND1_TOOLS
+from ration.forecast.timestral import (
+    MODEL_SIZE,
+    TimestralResult,
+    event_covariates,
+    forecast_series,
+)
+from ration.observability import tracing
+
+HORIZON_WEEKS = 8
+Forecaster = Callable[[list[float | None], int, list[list[float]] | None], TimestralResult]
+
+
+@dataclass
+class Round1Result:
+    run_id: str
+    as_of: pd.Timestamp
+    plans: dict[str, ForecastPlan]
+    errors: dict[str, str]
+    requests: list[dict]
+    forecasts: pd.DataFrame
+    cost_usd: float | None
+    trace_ids: dict[str, str] = field(default_factory=dict)
+
+
+def _task_message(as_of: pd.Timestamp) -> str:
+    events = upcoming_events(as_of, HORIZON_WEEKS)
+    return (
+        f"Decision instant: {as_of.isoformat()} (UTC). Forecast horizon: {HORIZON_WEEKS} weeks.\n"
+        "Only data known at that instant is visible to you. Some data is simulated, assumed or "
+        "fictional (flagged in the tool outputs): never present it as measured.\n"
+        f"Upcoming events within the horizon: {json.dumps(events)}\n"
+        "Choose the series Timestral must forecast for your domain, and state your metrics."
+    )
+
+
+def _decision_week(as_of: pd.Timestamp) -> datetime:
+    day = as_of.normalize().tz_localize(None) if as_of.tzinfo else as_of.normalize()
+    return (day - pd.Timedelta(days=day.weekday())).to_pydatetime()
+
+
+def _merge_requests(plans: dict[str, ForecastPlan], order: list[str]) -> dict[str, dict]:
+    merged: dict[str, dict] = {}
+    for name in order:
+        plan = plans.get(name)
+        if plan is None:
+            continue
+        for req in plan.requests:
+            key = series_key(req.kind, req.target)
+            row = merged.setdefault(
+                key, {"kind": req.kind, "target": req.target, "requested_by": [], "reasons": []}
+            )
+            if name not in row["requested_by"]:
+                row["requested_by"].append(name)
+            row["reasons"].append(f"{name}: {req.reason}")
+    return merged
+
+
+def _forecast_one(
+    key: str,
+    entry: dict,
+    series: Series,
+    as_of: pd.Timestamp,
+    decision_week,
+    forecaster: Forecaster,
+    run_id: str,
+    issued_at: datetime,
+) -> tuple[dict, list[dict]]:
+    row = {
+        "run_id": run_id,
+        "series_key": key,
+        "kind": entry["kind"],
+        "target": entry["target"],
+        "requested_by": entry["requested_by"],
+        "reasons": entry["reasons"],
+        "status": "forecast",
+        "detail": "",
+        "n_history": 0,
+        "last_known_week": series.last_known_week,
+        "unmapped_unit_share": series.unmapped_unit_share,
+        "simulated_share": series.simulated_share,
+        "is_assumption_based": int(series.is_assumption_based),
+    }
+    if is_stale(series, as_of):
+        row["status"] = "skipped"
+        row["detail"] = (
+            f"stale: last known week is {series.last_known_week}, "
+            "more than 13 weeks before the decision instant"
+        )
+        return row, []
+    known = [i for i, v in enumerate(series.values) if v is not None]
+    if len(known) < 2:
+        row["status"] = "skipped"
+        row["detail"] = f"fewer than 2 known points ({len(known)})"
+        return row, []
+    first, last = known[0], known[-1]
+    values = series.values[first : last + 1]  # gaps inside stay None; edges are trimmed
+    row["n_history"] = len(values)
+    last_week = series.weeks[last]
+    gap = max(0, (decision_week - last_week).days // 7 - 1)
+    length = gap + HORIZON_WEEKS
+    try:
+        covariates = event_covariates(series.weeks[first], len(values), length)
+        result = forecaster(values, length, covariates)
+        p10, p50, p90 = (result.quantile(q)[gap:] for q in (0.1, 0.5, 0.9))
+    except Exception as exc:  # one series failing must not stop the round
+        row["status"] = "failed"
+        row["detail"] = f"{type(exc).__name__}: {exc}"
+        return row, []
+    rows = [
+        {
+            "run_id": run_id,
+            "series_key": key,
+            "kind": entry["kind"],
+            "target": entry["target"],
+            "unit": series.unit,
+            "issued_at": issued_at,
+            "target_week": decision_week + timedelta(weeks=i),
+            "p10": float(p10[i]),
+            "p50": float(p50[i]),
+            "p90": float(p90[i]),
+            "model_size": MODEL_SIZE,
+            "source": "timestral",
+        }
+        for i in range(HORIZON_WEEKS)
+    ]
+    return row, rows
+
+
+def run_round1(
+    as_of: pd.Timestamp,
+    llm: LLMClient,
+    data: BakeryData,
+    store: Store,
+    forecaster: Forecaster = forecast_series,
+    agents: list[str] | None = None,
+    run_id: str | None = None,
+) -> Round1Result:
+    run_id = run_id or uuid.uuid4().hex
+    names = agents or list(ROUND1_SPECS)
+    unknown = [n for n in names if n not in ROUND1_SPECS]
+    if unknown:
+        raise ValueError(f"unknown agents {unknown}; valid: {sorted(ROUND1_SPECS)}")
+    now = datetime.now(UTC)
+    issued_at = as_of.to_pydatetime()
+    task = _task_message(as_of)
+
+    def run_one(name: str):
+        try:
+            return run_agent(
+                ROUND1_SPECS[name],
+                task,
+                llm,
+                ROUND1_TOOLS,
+                data,
+                session_id=run_id,
+                forced_fields={"agent": name},
+            )
+        except AgentError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        outcomes = dict(zip(names, pool.map(run_one, names), strict=True))
+
+    plans: dict[str, ForecastPlan] = {}
+    errors: dict[str, str] = {}
+    trace_ids: dict[str, str] = {}
+    costs: list[float] = []
+    run_rows: list[dict] = []
+    for name in names:
+        out = outcomes[name]
+        base = {
+            "run_id": run_id,
+            "round": 1,
+            "agent": name,
+            "as_of": issued_at,
+            "created_at": now,
+        }
+        if isinstance(out, AgentError):
+            errors[name] = str(out)
+            run_rows.append(
+                {
+                    **base,
+                    "status": "error",
+                    "plan_json": "",
+                    "error": str(out),
+                    "usage_json": "{}",
+                    "cost_usd": None,
+                    "trace_id": "",
+                }
+            )
+            continue
+        plans[name] = out.output
+        if out.trace_id:
+            trace_ids[name] = out.trace_id
+        if out.cost_usd is not None:
+            costs.append(out.cost_usd)
+        run_rows.append(
+            {
+                **base,
+                "status": "ok",
+                "plan_json": out.output.model_dump_json(),
+                "error": "",
+                "usage_json": json.dumps(out.usage),
+                "cost_usd": out.cost_usd,
+                "trace_id": out.trace_id or "",
+            }
+        )
+
+    merged = _merge_requests(plans, names)
+    decision_week = _decision_week(as_of).date()
+    cache: dict[tuple[str, str], Series] = {}
+    request_rows: list[dict] = []
+    forecast_rows: list[dict] = []
+    with tracing.agent_trace("round1.orchestrator", session_id=run_id):
+        if tracing.enabled() and (tid := tracing.current_trace_id()):
+            trace_ids["orchestrator"] = tid
+        for key, entry in merged.items():
+            ck = (entry["kind"], entry["target"])
+            if ck not in cache:
+                cache[ck] = build_series(data, *ck)
+            row, rows = _forecast_one(
+                key, entry, cache[ck], as_of, decision_week, forecaster, run_id, issued_at
+            )
+            request_rows.append(row)
+            forecast_rows.extend(rows)
+
+    store.write_agent_runs(run_rows)
+    store.write_requests(request_rows)
+    store.write_forecasts(forecast_rows)
+    tracing.flush()
+    return Round1Result(
+        run_id=run_id,
+        as_of=as_of,
+        plans=plans,
+        errors=errors,
+        requests=request_rows,
+        forecasts=pd.DataFrame(forecast_rows),
+        cost_usd=sum(costs) if costs else None,
+        trace_ids=trace_ids,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run round 1 (agents plan, Timestral forecasts).")
+    parser.add_argument("--as-of", help="decision date YYYY-MM-DD (06:00 UTC); default: auto")
+    parser.add_argument("--agents", help="comma-separated agent names; default: all")
+    args = parser.parse_args(argv)
+    as_of = (
+        pd.Timestamp(args.as_of).normalize().tz_localize("UTC") + pd.Timedelta(hours=6)
+        if args.as_of
+        else default_as_of()
+    )
+    agents = [a.strip() for a in args.agents.split(",")] if args.agents else None
+    data = BakeryData(as_of)
+    res = run_round1(as_of, MistralLLM(), data, ClickHouseStore(), agents=agents)
+    print(f"run_id: {res.run_id}\nas_of:  {as_of.isoformat()}")
+    for name in agents or ROUND1_SPECS:
+        print(f"agent {name}: " + (f"ERROR {res.errors[name]}" if name in res.errors else "ok"))
+    for r in res.requests:
+        extra = f" ({r['detail']})" if r["detail"] else ""
+        print(f"series {r['series_key']} [{', '.join(r['requested_by'])}]: {r['status']}{extra}")
+    cost = "n/a" if res.cost_usd is None else f"${res.cost_usd:.4f}"
+    print(f"forecast rows: {len(res.forecasts)}  total agent cost: {cost}")
+    for name, tid in res.trace_ids.items():
+        if url := tracing.trace_url(tid):
+            print(f"trace {name}: {url}")
+
+
+if __name__ == "__main__":
+    main()

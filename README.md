@@ -275,3 +275,11 @@ ration/
   exist precisely to keep us honest about that.
 - With a small number of events, **statistical power is low**. We report `n_events` and
   intervals rather than a single headline figure.
+
+## Round 1: agents plan, Timestral forecasts
+
+`make round1 [AS_OF=YYYY-MM-DD]` runs the six specialist agents (they only choose which series to
+forecast and why), merges their requests so each series is forecast once, calls Timestral for an
+8-week horizon, and stores `agent_runs`, `forecast_requests` and `forecasts` in ClickHouse
+(P10/P50/P90 with `issued_at` and `model_size`). Series whose last known week is more than 13 weeks
+old are skipped with a reason. Nothing is ordered or recommended in this round.

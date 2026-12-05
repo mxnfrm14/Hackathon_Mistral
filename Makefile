@@ -13,7 +13,7 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth forecast test lint backtest check smoke test-live ingest-sales ingest-extra build-app-sales clean
+.PHONY: help setup synth forecast test lint backtest check smoke test-live ingest-sales ingest-extra build-app-sales round1 clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
@@ -28,6 +28,7 @@ help:
 	@echo "make ingest-sales  load the real Kaggle bakery sales into ClickHouse"
 	@echo "make ingest-extra  load the extra sales datasets (ddop, Bread Basket, Favorita)"
 	@echo "make build-app-sales  build the app sales table (real + SIMULATED days and events)"
+	@echo "make round1   run round 1: agents plan, Timestral forecasts (AS_OF=YYYY-MM-DD optional)"
 	@echo "make clean      remove generated data, figures and caches"
 
 setup:
@@ -68,6 +69,9 @@ ingest-extra:
 
 build-app-sales:
 	$(RUN) python -m ration.synth.app_sales
+
+round1:
+	$(RUN) python -m ration.agents.round1 $(if $(AS_OF),--as-of $(AS_OF))
 
 clean:
 	rm -rf data/synth reports/figures
