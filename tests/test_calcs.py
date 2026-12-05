@@ -107,3 +107,35 @@ def test_upcoming_events_iso_and_offset():
     xmas = next(e for e in out if e["event"] == "christmas")
     assert xmas["start"] == "2026-12-18"
     assert xmas["weeks_from_now"] == 1
+
+
+def _scale_days(tables, article, start, end, factor):
+    s = tables["sales_app_daily"]
+    mask = (s["article"] == article) & (s["sale_date"] >= start) & (s["sale_date"] <= end)
+    s.loc[mask, "units"] = s.loc[mask, "units"] * factor
+
+
+def test_event_uplift_baseline_skips_other_events(as_of):
+    tables = _double_event_weeks(build_fake_tables())
+    # Christmas bump in the weeks right before January: must not enter the galette baseline.
+    for y in (2024, 2025):
+        _scale_days(tables, "CROISSANT", f"{y}-12-16", f"{y}-12-28", 5)
+    data = BakeryData(as_of, query=make_fake_query(tables))
+    out = event_uplift(data, "galette_season", ("CROISSANT",))
+    assert out["mean_uplift"] == pytest.approx(2.0)
+
+
+def test_event_uplift_chandeleur_baseline_skips_galette(as_of):
+    tables = _double_event_weeks(build_fake_tables())
+    data = BakeryData(as_of, query=make_fake_query(tables))
+    out = event_uplift(data, "chandeleur", ("CROISSANT",))
+    # Chandeleur (2 Feb) week has no uplift; its baseline must skip the doubled January weeks.
+    y2026 = next(y for y in out["years"] if y["year"] == 2026)
+    assert y2026["uplift"] == pytest.approx(1.0)
+
+
+def test_event_uplift_notes_skipped_years(as_of):
+    data = BakeryData(as_of, query=make_fake_query(build_fake_tables()))
+    out = event_uplift(data, "easter", ("CROISSANT",))
+    assert "note" in out
+    assert any(k["year"] == 2026 for k in out["skipped_years"])

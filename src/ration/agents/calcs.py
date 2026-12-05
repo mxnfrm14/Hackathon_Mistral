@@ -15,7 +15,7 @@ from ration import bakery
 from ration.agents.data import BakeryData
 from ration.agents.series import Series
 from ration.config import EPISODE_THRESHOLD, EPISODE_TRAILING_WEEKS
-from ration.events import EVENT_WINDOWS, events_in_horizon
+from ration.events import EVENT_WINDOWS, events_in_horizon, weekly_event_features
 from ration.forecast.savings import ANNUAL_CARRYING_RATE, Plan, expected_saving
 
 DAY = timedelta(days=1)
@@ -136,19 +136,38 @@ def event_uplift(data: BakeryData, event: str, articles: tuple[str, ...]) -> dic
     wk = wk.assign(week_start=pd.to_datetime(wk["week_start"]).dt.date).set_index("week_start")
     units, sim = wk["units"], wk["simulated_share"]
     first_known = wk.index.min()
-    years = []
+    years, skipped = [], []
     for year in range(first_known.year, data.as_of.year + 1):
         start, end = EVENT_WINDOWS[event](year)
         ev_weeks, w = [], _monday(start)
         while w <= end:
             ev_weeks.append(w)
             w += timedelta(weeks=1)
-        base_weeks = [ev_weeks[0] - timedelta(weeks=k) for k in range(1, 5)]
-        needed = ev_weeks + base_weeks
-        if not all(w in units.index and pd.notna(units[w]) for w in needed):
-            continue  # window not finished at as_of, or history incomplete
+        missing = [w for w in ev_weeks if w not in units.index or pd.isna(units[w])]
+        if missing:
+            skipped.append({"year": year, "reason": "event weeks not all known at as_of"})
+            continue
+        # Baseline: step back from the first event week, skipping weeks that touch ANY event.
+        base_weeks, w, reason = [], ev_weeks[0], None
+        while len(base_weeks) < 4:
+            w -= timedelta(weeks=1)
+            if w < first_known:
+                reason = "fewer than 4 clean (non-event) known weeks before the event"
+                break
+            if w in units.index and pd.isna(units[w]):
+                reason = f"baseline week {w.isoformat()} missing"
+                break
+            if w not in units.index:
+                reason = f"baseline week {w.isoformat()} missing"
+                break
+            if not weekly_event_features([w])[list(EVENT_WINDOWS)].iloc[0].any():
+                base_weeks.append(w)
+        if reason:
+            skipped.append({"year": year, "reason": reason})
+            continue
         base = float(np.mean([units[w] for w in base_weeks]))
         if base <= 0:
+            skipped.append({"year": year, "reason": "baseline units are zero"})
             continue
         ev_units = float(sum(units[w] for w in ev_weeks))
         sim_units = sum(units[w] * (sim[w] if pd.notna(sim[w]) else 0.0) for w in ev_weeks)
@@ -160,7 +179,13 @@ def event_uplift(data: BakeryData, event: str, articles: tuple[str, ...]) -> dic
             }
         )
     mean = float(np.mean([y["uplift"] for y in years])) if years else None
-    return {"event": event, "years": years, "mean_uplift": mean}
+    out = {"event": event, "years": years, "mean_uplift": mean}
+    if skipped:
+        out["skipped_years"] = skipped
+        out["note"] = "some years were skipped: " + "; ".join(
+            f"{k['year']}: {k['reason']}" for k in skipped
+        )
+    return out
 
 
 def upcoming_events(as_of, horizon_weeks: int = 8) -> list[dict]:
