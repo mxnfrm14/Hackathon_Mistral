@@ -34,6 +34,20 @@ from ration.forecast.timestral import (
 from ration.observability import tracing
 
 HORIZON_WEEKS = 8
+FORECAST_COLUMNS = [
+    "run_id",
+    "series_key",
+    "kind",
+    "target",
+    "unit",
+    "issued_at",
+    "target_week",
+    "p10",
+    "p50",
+    "p90",
+    "model_size",
+    "source",
+]
 Forecaster = Callable[[list[float | None], int, list[list[float]] | None], TimestralResult]
 
 
@@ -122,34 +136,38 @@ def _forecast_one(
     first, last = known[0], known[-1]
     values = series.values[first : last + 1]  # gaps inside stay None; edges are trimmed
     row["n_history"] = len(values)
-    last_week = series.weeks[last]
-    gap = max(0, (decision_week - last_week).days // 7 - 1)
-    length = gap + HORIZON_WEEKS
     try:
+        gap = max(0, (decision_week - series.weeks[last]).days // 7 - 1)
+        length = gap + HORIZON_WEEKS
         covariates = event_covariates(series.weeks[first], len(values), length)
         result = forecaster(values, length, covariates)
-        p10, p50, p90 = (result.quantile(q)[gap:] for q in (0.1, 0.5, 0.9))
+        paths = [result.quantile(q) for q in (0.1, 0.5, 0.9)]
+        if any(len(p) < length for p in paths):
+            raise ValueError(
+                f"forecaster returned {min(len(p) for p in paths)} steps, expected {length}"
+            )
+        p10, p50, p90 = (p[gap : gap + HORIZON_WEEKS] for p in paths)
+        rows = [
+            {
+                "run_id": run_id,
+                "series_key": key,
+                "kind": entry["kind"],
+                "target": entry["target"],
+                "unit": series.unit,
+                "issued_at": issued_at,
+                "target_week": decision_week + timedelta(weeks=i),
+                "p10": float(p10[i]),
+                "p50": float(p50[i]),
+                "p90": float(p90[i]),
+                "model_size": MODEL_SIZE,
+                "source": "timestral",
+            }
+            for i in range(HORIZON_WEEKS)
+        ]
     except Exception as exc:  # one series failing must not stop the round
         row["status"] = "failed"
         row["detail"] = f"{type(exc).__name__}: {exc}"
         return row, []
-    rows = [
-        {
-            "run_id": run_id,
-            "series_key": key,
-            "kind": entry["kind"],
-            "target": entry["target"],
-            "unit": series.unit,
-            "issued_at": issued_at,
-            "target_week": decision_week + timedelta(weeks=i),
-            "p10": float(p10[i]),
-            "p50": float(p50[i]),
-            "p90": float(p90[i]),
-            "model_size": MODEL_SIZE,
-            "source": "timestral",
-        }
-        for i in range(HORIZON_WEEKS)
-    ]
     return row, rows
 
 
@@ -243,8 +261,28 @@ def run_round1(
             trace_ids["orchestrator"] = tid
         for key, entry in merged.items():
             ck = (entry["kind"], entry["target"])
-            if ck not in cache:
-                cache[ck] = build_series(data, *ck)
+            try:
+                if ck not in cache:
+                    cache[ck] = build_series(data, *ck)
+            except Exception as exc:  # an unbuildable series must not abort the round
+                request_rows.append(
+                    {
+                        "run_id": run_id,
+                        "series_key": key,
+                        "kind": entry["kind"],
+                        "target": entry["target"],
+                        "requested_by": entry["requested_by"],
+                        "reasons": entry["reasons"],
+                        "status": "failed",
+                        "detail": f"build_series {type(exc).__name__}: {exc}",
+                        "n_history": 0,
+                        "last_known_week": None,
+                        "unmapped_unit_share": 0.0,
+                        "simulated_share": 0.0,
+                        "is_assumption_based": 0,
+                    }
+                )
+                continue
             row, rows = _forecast_one(
                 key, entry, cache[ck], as_of, decision_week, forecaster, run_id, issued_at
             )
@@ -261,7 +299,7 @@ def run_round1(
         plans=plans,
         errors=errors,
         requests=request_rows,
-        forecasts=pd.DataFrame(forecast_rows),
+        forecasts=pd.DataFrame(forecast_rows, columns=FORECAST_COLUMNS),
         cost_usd=sum(costs) if costs else None,
         trace_ids=trace_ids,
     )

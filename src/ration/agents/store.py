@@ -9,6 +9,7 @@ import pandas as pd
 from ration import db
 
 SQL_FILE = "sql/004_forecast_round.sql"
+NULLABLE = {"agent_runs": ("cost_usd",), "forecast_requests": ("last_known_week",)}
 
 
 class Store(Protocol):
@@ -40,7 +41,10 @@ class ClickHouseStore:
     @staticmethod
     def _write(table: str, rows: list[dict]) -> None:
         if rows:
-            db.insert_df(table, pd.DataFrame(rows))
+            df = pd.DataFrame(rows)
+            for col in NULLABLE.get(table, ()):  # keep None as NULL, never float NaN
+                df[col] = df[col].astype(object).where(df[col].notna(), None)
+            db.insert_df(table, df)
 
     def write_agent_runs(self, rows: list[dict]) -> None:
         self._write("agent_runs", rows)

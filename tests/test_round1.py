@@ -167,3 +167,51 @@ def test_load_forecasts_roundtrip(as_of, data):
     assert len(loaded) == 8 and list(loaded["p50"]) == list(res.forecasts["p50"])
     assert latest_run(as_of, query) == "abc"
     assert latest_run(as_of - pd.Timedelta(days=1), query) is None
+
+
+def test_build_failure_isolated(as_of, data, monkeypatch):
+    from ration.agents import round1
+
+    real = round1.build_series
+
+    def flaky(d, kind, target, *a, **k):
+        if target == "butter":
+            raise RuntimeError("cannot build")
+        return real(d, kind, target, *a, **k)
+
+    monkeypatch.setattr(round1, "build_series", flaky)
+    llm = ScriptedLLM(
+        {
+            "market": script(
+                "market", [("ingredient_kg", "butter", "a"), ("article_units", "galettes", "b")]
+            )
+        }
+    )
+    store = MemoryStore()
+    res = run_round1(as_of, llm, data, store, Spy(), agents=["market"])
+    status = {r["series_key"]: r["status"] for r in res.requests}
+    assert status == {"ingredient_kg:butter": "failed", "article_units:galettes": "forecast"}
+    assert "cannot build" in res.requests[0]["detail"]
+    assert len(store.agent_runs) == 1 and len(store.requests) == 2
+
+
+def test_short_forecast_marked_failed(as_of, data):
+    llm = ScriptedLLM({"market": script("market", [("article_units", "galettes", "g")])})
+
+    def short(values, length, covariates):
+        return fake_result(length - 1)
+
+    res = run_round1(as_of, llm, data, MemoryStore(), short, agents=["market"])
+    assert res.requests[0]["status"] == "failed"
+    assert "steps" in res.requests[0]["detail"]
+    assert res.forecasts.empty and "p50" in res.forecasts.columns
+
+
+def test_store_keeps_null_cost(monkeypatch):
+    from ration.agents import store as store_mod
+
+    seen = {}
+    monkeypatch.setattr(store_mod.db, "insert_df", lambda t, df: seen.update({t: df}) or len(df))
+    monkeypatch.setattr(store_mod.db, "run_sql_file", lambda p: 0)
+    store_mod.ClickHouseStore().write_agent_runs([{"cost_usd": 0.1}, {"cost_usd": None}])
+    assert seen["agent_runs"]["cost_usd"].tolist() == [0.1, None]
