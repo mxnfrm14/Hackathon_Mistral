@@ -275,9 +275,3 @@ ration/
   exist precisely to keep us honest about that.
 - With a small number of events, **statistical power is low**. We report `n_events` and
   intervals rather than a single headline figure.
-
-## 👥 Team
-
-**The Quants & Carrots** — built at the Mistral *Forecast, then prescribe* hackathon.
-
-_Fill in members and links before the demo._
