@@ -375,3 +375,37 @@ constraint is the stub's, and it is documented where it bites.
   capacity and cash budget. A real shop shares both. Not modelled.
 - **Holding cost beyond waste.** No refrigeration, labour or capital cost is
   charged for carrying stock.
+
+---
+
+## 2026-12-05 — Demo UI (Streamlit)
+
+**Case detected: A, read-only.** The pipeline exists in `agents/` (auditors, contrarian,
+planner, guards, `PipelineResult.to_dict()`), but as a separate uv project whose
+`ration` package would shadow `src/ration`, and the UI must not run LLM calls. So the
+UI does not import it: it reads the JSON the pipeline writes (`make ui-backend`,
+`data/runs/`) and adapts it. The demo itself runs on frozen fixtures (`make ui`),
+built by `ration.ui.build_fixtures` with the exact `DemoRun` contract.
+
+**Fields the pipeline does not emit yet:** forecasts, product params, expected gain
+interval, Langfuse trace URLs. Listed in `docs/UI.md`; without them the backend view
+degrades (empty charts, approval blocked) rather than crashing.
+
+**`size_cap` interpretation.** Spec §8 says "quantité totale ≤ 50 % du besoin P90". Read
+literally on a full purchase plan it fails every normal plan, so the UI reads it as
+the *anticipated* part: each week ≤ its P90 need + 50 % of next week's P90 need. To
+align with the backend validators when they land.
+
+**Fête scenario.** The recommended plan is valid and fills the cold room exactly in
+S3 (350 kg), so one slider notch up trips `storage_cap` live with no preparation. The
+alternative reading (default above capacity) would show a planner recommending an
+invalid plan, which contradicts spec §8.
+
+**Fixture capacity.** Poultry capacity is 350 kg in the fixture (the merchant's cold
+room), not the 600 kg of the agents' synthetic params, to make the guard visible.
+All fixture data is synthetic and labelled so.
+
+**Display.** Screen text in English and compact sizes (15 px body, 14 px floor), at
+Erwan's request (2026-12-05), replacing the French, projector-sized first version.
+Error details hidden (`--client.showErrorDetails=none`); any exception shows a clean
+message.
