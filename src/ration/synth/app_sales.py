@@ -54,10 +54,15 @@ COLUMNS = [
 _BASE_COLUMNS = [c for c in COLUMNS if c not in ("issued_at", "source")]
 
 # Days whose sales are driven by the calendar date, not the weekday: they replay the same
-# date of a real year, and ordinary days never replay them.
+# date of a real year, and ordinary days never replay them. The whole of 20-31 Dec is in:
+# the pre-Christmas and New Year's Eve weeks only exist in Dec 2021.
 FIXED_DATES = frozenset(
-    {(12, 24), (12, 25), (12, 31), (1, 1), (5, 1), (5, 8), (7, 14), (8, 15), (11, 1), (11, 11)}
+    {(12, d) for d in range(20, 32)} | {(1, 1), (5, 1), (5, 8), (7, 14), (8, 15), (11, 1), (11, 11)}
 )
+# Days tied to Easter, as offsets from Easter Sunday: holy week to Easter Monday, Ascension
+# (and its eve), Whit Sunday and Monday. They replay the same offset from a real Easter, and
+# ordinary days never replay them.
+MOVING_OFFSETS = frozenset(range(-7, 2)) | {38, 39, 49, 50}
 # Assumed French bakery price inflation, applied on 1 Jan on top of the latest real price.
 # 2022 is not listed: the real 2022 prices already include it.
 INFLATION = {2023: 0.08, 2024: 0.03, 2025: 0.02, 2026: 0.015}
@@ -110,16 +115,29 @@ def _in_real(d: date) -> bool:
     return REAL_START <= d <= REAL_END
 
 
+def is_moving_holiday_day(day: date) -> bool:
+    """True for days tied to Easter (see ``MOVING_OFFSETS``)."""
+    return (day - easter_sunday(day.year)).days in MOVING_OFFSETS
+
+
 def pick_analog(target: date, rng: np.random.Generator) -> date:
     """A real day standing in for ``target``.
 
-    Fixed-date days (``FIXED_DATES``) replay the same date of a real year. Other days replay
+    Fixed-date days (``FIXED_DATES``) replay the same date of a real year, Easter-tied days
+    (``MOVING_OFFSETS``) the same offset from a real Easter. Other days replay
     the real day with the same weekday nearest in the year (within 3 days, widened to 10 near
-    the edges of the real span), never a fixed-date day. Ties between years are drawn by ``rng``.
+    the edges of the real span), never a fixed-date or Easter-tied day. Ties between years are
+    drawn by ``rng``.
     """
     years = (REAL_START.year, REAL_END.year)
     if (target.month, target.day) in FIXED_DATES:
         same = [date(y, target.month, target.day) for y in years]
+        same = [d for d in same if _in_real(d)]
+        if same:
+            return same[int(rng.integers(len(same)))]
+    if is_moving_holiday_day(target):
+        offset = timedelta(days=(target - easter_sunday(target.year)).days)
+        same = [easter_sunday(y) + offset for y in years]
         same = [d for d in same if _in_real(d)]
         if same:
             return same[int(rng.integers(len(same)))]
@@ -134,6 +152,7 @@ def pick_analog(target: date, rng: np.random.Generator) -> date:
                     d.weekday() == target.weekday()
                     and _in_real(d)
                     and (d.month, d.day) not in FIXED_DATES
+                    and not is_moving_holiday_day(d)
                 ):
                     candidates.append((abs(offset), d))
         if candidates:

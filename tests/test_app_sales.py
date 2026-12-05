@@ -80,12 +80,13 @@ def test_analog_same_weekday():
     days = pd.date_range("2023-01-15", "2026-12-15", freq="D")
     for d in rng.choice(days, 50, replace=False):
         target = pd.Timestamp(d).date()
-        if (target.month, target.day) in aps.FIXED_DATES:
+        if (target.month, target.day) in aps.FIXED_DATES or aps.is_moving_holiday_day(target):
             continue
         a = aps.pick_analog(target, rng)
         assert aps.REAL_START <= a <= aps.REAL_END
         assert a.weekday() == target.weekday()
-        assert _doy_gap(a, target) <= 3
+        # Within 3 days, or 10 when the near candidates are fixed-date / Easter-tied days.
+        assert _doy_gap(a, target) <= 10
         assert (a.month, a.day) not in aps.FIXED_DATES
 
 
@@ -275,3 +276,30 @@ def test_replay_leaves_event_products_to_the_event_layer():
     out = aps.simulated_base(real, date(2025, 12, 24), date(2025, 12, 24), np.random.default_rng(0))
     assert "BUCHE 4PERS" not in set(out["article"])
     assert "BAGUETTE" in set(out["article"])
+
+
+# ---------------------------------------------------------------- final review fixes
+
+
+def test_easter_relative_days_replay_easter_relative_days():
+    rng = np.random.default_rng(0)
+    assert aps.pick_analog(date(2025, 4, 20), rng) in (date(2021, 4, 4), date(2022, 4, 17))
+    assert aps.pick_analog(date(2025, 4, 21), rng) in (date(2021, 4, 5), date(2022, 4, 18))
+    assert aps.pick_analog(date(2025, 4, 19), rng) in (date(2021, 4, 3), date(2022, 4, 16))
+    # Ascension 2025 = 29 May; Ascension 2021 = 13 May, 2022 = 26 May.
+    assert aps.pick_analog(date(2025, 5, 29), rng) in (date(2021, 5, 13), date(2022, 5, 26))
+
+
+def test_ordinary_day_never_replays_a_moving_holiday_day():
+    rng = np.random.default_rng(0)
+    for ts in pd.date_range("2023-03-01", "2026-06-30"):
+        target = ts.date()
+        if aps.is_moving_holiday_day(target) or (target.month, target.day) in aps.FIXED_DATES:
+            continue
+        assert not aps.is_moving_holiday_day(aps.pick_analog(target, rng)), target
+
+
+def test_late_december_replays_the_same_date():
+    rng = np.random.default_rng(0)
+    for target in (date(2023, 12, 30), date(2024, 12, 27), date(2022, 12, 23), date(2025, 12, 26)):
+        assert aps.pick_analog(target, rng) == date(2021, target.month, target.day)
