@@ -51,9 +51,7 @@ def pinball_loss(actual: np.ndarray, predicted: np.ndarray, quantile: float) -> 
     return float(np.mean(np.maximum(quantile * gap, (quantile - 1.0) * gap)))
 
 
-def interval_coverage(
-    actual: np.ndarray, p10: np.ndarray, p90: np.ndarray
-) -> float:
+def interval_coverage(actual: np.ndarray, p10: np.ndarray, p90: np.ndarray) -> float:
     """Share of outcomes inside ``[p10, p90]``. Should be near 0.8."""
     actual = np.asarray(actual, dtype=float)
     p10 = np.asarray(p10, dtype=float)
@@ -137,8 +135,7 @@ def collect_predictions(
 
     actual_by_key = {
         (str(row.product), row.week_start): {
-            variable: float(getattr(row, truth_column(variable)))
-            for variable in VARIABLES
+            variable: float(getattr(row, truth_column(variable))) for variable in VARIABLES
         }
         for row in truth.itertuples(index=False)
     }

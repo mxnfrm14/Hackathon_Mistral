@@ -173,8 +173,11 @@ target_week, source, model_size, p10, p50, p90`.
 `QUANTILE_METHOD` selects one of two methods, default **`residuals`**:
 
 - **`native`** — the model emits its own quantiles. Used verbatim, and the fact
-  is recorded in `docs/DECISIONS.md`. Only available when the transport actually
-  returns them; otherwise the residuals path runs.
+  is recorded in `docs/DECISIONS.md`. Only available when the model actually
+  returns them; otherwise the residuals path runs. **Timestral is on this path**:
+  its API serves 21 quantile levels, so the main model's band is native and is
+  not recalibrated. The baselines are on `residuals`, because they emit a point
+  estimate and a spread rather than a band.
 - **`residuals`** — empirical calibration, and the pre-registered default. For
   each horizon `h` the error of the median is collected over a rolling-origin
   backtest, `e_h = y - y_hat(50)`, and every quantile is

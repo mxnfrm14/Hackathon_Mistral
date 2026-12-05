@@ -225,16 +225,48 @@ def test_frame_validator_rejects_crossed_quantiles() -> None:
         validate_forecast_frame(_frame(p10=5.0, p50=4.0), 1)
 
 
-def test_frame_validator_rejects_a_past_target_week() -> None:
-    """A target at or before the decision week is not a forecast."""
-    with pytest.raises(ValueError, match="after the week of issued_at"):
-        validate_forecast_frame(_frame(target_week=pd.Timestamp("2023-01-02").date()), 1)
+def test_frame_validator_rejects_a_target_in_a_finished_week() -> None:
+    """A week that has already ended is a fact, not a forecast.
+
+    The decision instant is 2023-01-02, so its week starts that Monday. A target
+    of 2022-12-26 is in a week that finished before the decision: the client
+    could have read its actual. The week *containing* the decision is allowed,
+    because it has not finished yet -- a client fed by a lagging export
+    legitimately forecasts it, and the team's Timestral client does exactly that.
+    """
+    with pytest.raises(ValueError, match="must not precede the decision week"):
+        validate_forecast_frame(
+            _frame(target_week=pd.Timestamp("2022-12-26").date()), 1
+        )
 
 
-def test_frame_validator_rejects_a_missing_column() -> None:
-    broken = _frame().drop(columns=["source"])
+def test_frame_validator_allows_a_target_in_the_decision_week() -> None:
+    """The current week is not yet observed, so forecasting it is legitimate."""
+    frame = validate_forecast_frame(
+        _frame(target_week=pd.Timestamp("2023-01-02").date()), 1
+    )
+    assert frame["target_week"].iloc[0] == pd.Timestamp("2023-01-02").date()
+
+
+def test_frame_validator_accepts_a_core_only_frame() -> None:
+    """The engine's clients return four columns; that must still validate."""
+    core = _frame().loc[:, ["target_week", "p10", "p50", "p90"]]
+    out = validate_forecast_frame(core, 1)
+    assert list(out.columns) == ["target_week", "p10", "p50", "p90"]
+
+
+def test_frame_validator_rejects_a_missing_core_column() -> None:
+    """Metadata is optional; a quantile column is not."""
+    broken = _frame().drop(columns=["p50"])
     with pytest.raises(ValueError, match="missing columns"):
         validate_forecast_frame(broken, 1)
+
+
+def test_frame_validator_does_not_invent_missing_metadata() -> None:
+    """A frame without `source` must not come back with a guessed one."""
+    core = _frame().drop(columns=["source"])
+    out = validate_forecast_frame(core, 1)
+    assert "source" not in out.columns
 
 
 def test_frame_validator_rejects_an_unknown_source() -> None:

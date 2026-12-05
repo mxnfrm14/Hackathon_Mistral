@@ -19,6 +19,34 @@
 - Large 4 is a reasoning model: it returns thinking chunks then text chunks. Use `llm.text()`
   for the answer, and leave room in `max_tokens` or lower `reasoning_effort`.
 
+## 2026-12-05 — Timestral
+
+- Timestral is served by the team's API (`POST /forecast`, no auth, model Timestral-209M).
+  Contract read from its `/openapi.json` and checked by hand; see `src/ration/forecast/timestral.py`.
+- `TIMESTRAL_BASE_URL` is a comma-separated list tried in order: `http://localhost:8000`
+  (same machine once deployed) then `https://timestral.soqabee.fr`.
+- One series per call. Confirmed in the server code: a 2D input is a batch of independent
+  series (B, T), and the API returns only the first one. Holiday covariates are supported by
+  the `timestral` library (`known_covariates`) but not exposed by the API yet.
+- Missing weeks are sent as `null`. p10/p50/p90 are read from the 21 served quantile levels.
+- `TimestralForecastClient` implements the same `ForecastClient` contract as the baselines and
+  only sends rows with `issued_at <= decision instant` (tested on the payload itself).
+- 2026-12-05: the Timestral API (on the dev-timestral VM) was extended: a 2D input now returns
+  one forecast per series, `known_covariates` (C, T + h) is accepted, and bad shapes give 422
+  instead of 500. Backup on the VM: /opt/timestral/app.py.bak-20261205. It stays on 0.0.0.0:8000.
+
+## 2026-12-05 — Event calendar (`src/ration/events.py`)
+
+- Built from the brainstorm's [Proposé] calendar, limited to dates computable in advance:
+  galette season (1–31 Jan), Chandeleur (2 Feb), Easter (holy week up to Easter Sunday),
+  Mother's Day (the week before it; moved to June when on Pentecost), Christmas (18–25 Dec),
+  New Year's Eve (26–31 Dec), and the count of French public holidays per week.
+- Left out: school holidays and the August closure (need external data or merchant input).
+- A week is flagged when the event window overlaps its 7 days. Windows are judgement calls,
+  edit `EVENT_WINDOWS` to change them.
+- These flags are sent to Timestral as `known_covariates` over history + horizon. Not leakage:
+  the calendar is known at any decision instant. `TimestralForecastClient` is named
+  "timestral_events" with the calendar and "timestral" without, so the backtest can compare.
 ---
 
 ## 2026-12-05 — Toolchain aligned on CLAUDE.md
@@ -199,55 +227,85 @@ reader who misses that will over-read the results.
 
 ## 2026-12-05 — Forecast module: which case, and why
 
-The brief's decision tree asks three questions in order. Answered at the moment
-the module was written, from what actually exists in the repository:
+The brief's decision tree asks three questions in order. The answer **changed
+during the work**, and both answers are recorded because the change is the
+interesting part.
 
-**A — does a teammate's Timestral client already exist?** **No.** The only
-occurrences of `timestral` in the repo are a docstring and a tool description
-under `agents/`. There is no importable adapter, so there is nothing to plug
-into and nothing to rewrite.
+**First: case C.** When this module was written, no teammate Timestral client
+existed — the only occurrences of `timestral` in the repo were a docstring and a
+tool description under `agents/`. The `mistralai` SDK was not installed here
+either, so `describe_case()` reported **C** and the main model was the stub
+oracle. Every non-model part of the module (baselines, quantile calibration,
+metrics, savings, report, blindness guard) was built and tested against that,
+which is why none of it depended on the model.
 
-**B — are the `mistralai` library and a key usable?** **Depends on the host,**
-and that dependence is the point of `describe_case()`. The key is present in
-`.env` on this checkout; the SDK is **not installed** in this environment. So
-`describe_case()` reports **C** here and the main model is the stub oracle. On a
-host with `mistralai` installed it reports **B** and the same code path builds a
-`TimestralClient`. Both branches are implemented and both are exercised by
-`tests/test_forecast_timestral.py`; neither is a placeholder for the other.
+**Then: case A.** The team has since landed
+`src/ration/forecast/timestral.py` — a real httpx client for the team-hosted API,
+with the contract read from the server's own `/openapi.json`. So the tree's first
+question now answers **yes**, and per the brief the correct response is to plug
+into it and write *only* the adapter. That is exactly what
+`src/ration/forecast/timestral_adapter.py` is, and `describe_case()` now reports:
 
-**C — nothing above.** The `StubForecastClient` reads the history through
-`load_history()` and returns the generator's future with gaussian noise whose
-sigma grows with the horizon, tagged `source='stub'`. It exists so the rest of
-the pipeline never blocks on the modelling work.
+```
+case A — teammate adapter: ration.forecast.timestral.TimestralForecastClient
+```
 
-`reports/forecast_quality.md` prints the detected case in its header, so the
-branch is auditable from the report rather than remembered from a conversation.
+Nothing in their client was reimplemented or second-guessed. The stub oracle
+stays in the module because it is still the honest floor for a checkout that
+lacks the client, and because it is the quality ceiling the real model is
+measured against.
 
-**Reversal cost.** Filling in `StarterKitTransport.medians()` — roughly twenty
-lines — moves the checkout from C to B without touching the client, the frames,
-the metrics or the report.
+**Reversal cost.** None in either direction: `default_client()` returns the
+adapter when the team's client imports and the stub when it does not.
 
 ---
 
-## 2026-12-05 — No Timestral endpoint was invented
+## 2026-12-05 — Two frame shapes, one validator
 
-There is no starter kit in the repository, and no configuration file documents a
-Timestral base URL, a route or a request schema. Inventing one would produce a
-client that looks finished and fails at the first real call, which the brief
-forbids explicitly.
+The brief specifies a **nine-column** forecast frame; the backtest engine and the
+team's Timestral client both work with **four** (`target_week, p10, p50, p90`).
+Making either side change would have been a bigger edit than the problem
+deserves, and forcing nine columns on the engine would put this module's
+attribution bookkeeping in the way of a consumer that does not want it.
 
-So the transport is a single seam — `TimestralClient.request`, reached through
-`ForecastTransport.medians()` — that raises `TimestralNotConfigured` with a
-message beginning `TODO(starter-kit)`, naming the missing base URL environment
-variable (`TIMESTRAL_BASE_URL`) and the request it could not make. A guessed
-endpoint silently returns wrong numbers; a raised TODO cannot.
+So `base.py` names both: `CORE_COLUMNS` is the engine minimum, `FORECAST_COLUMNS`
+adds the five metadata columns. `validate_forecast_frame` validates whatever
+shape it is given and **returns the columns that were there** — it never invents
+a missing `source`, because a guessed label is worse than an absent one.
+`enrich_frame` is the explicit step that adds metadata, and only the adapter
+calls it.
 
-`MistralChatTransport` shows the shape of a direct `mistralai` call — the real
-SDK import, `from mistralai.client import Mistral`, which is the v3 path — but
-deliberately contains **no prompt**. The prompt is the modelling task; a made-up
-one would be as misleading as a made-up endpoint.
+This also settled the leakage rule at the frame level. Rejecting any target at or
+before `issued_at` broke the team's client, which forecasts from the last week it
+has *seen*: with a lagging export that is the week containing the decision
+instant, which has not finished, so its actual is genuinely unknown. The rule is
+now "no target in a week that has already **ended** before the decision week",
+computed against the Monday of the decision week.
 
-**Reversal cost.** One method body.
+**Reversal cost.** A caller wanting the strict rule can compare `target_week` to
+`issued_at` itself.
+
+---
+
+## 2026-12-05 — Timestral keeps its own quantiles
+
+The API serves 21 quantile levels and the client reads P10, P50 and P90 off them,
+so the model emits quantiles **natively**. Per the pre-registered rule (see
+`docs/METHODOLOGY.md` §11.3) that is the `native` method: the band is used as the
+model produced it, and residual calibration is **not** applied on top.
+
+`TimestralAdapter` therefore accepts a `calibrator` argument only so that the
+report can treat every client uniformly, and deliberately does not use it.
+Layering empirical residuals onto a band that already carries the model's own
+uncertainty would count the same thing twice and would make the interval look
+wider than the model believes it is.
+
+`timestral_events` is a separate `source` value rather than a flag on
+`timestral`, because the report groups by source: the two variants are two
+models, and only one of them was given the event calendar.
+
+**Reversal cost.** Set `QUANTILE_METHOD=residuals` for a client whose band is a
+point estimate, as the baselines do.
 
 ---
 
@@ -304,8 +362,10 @@ constraint is the stub's, and it is documented where it bites.
 
 ## Open questions
 
-- **Timestral client.** Blocked on the starter kit's exact syntax. `ForecastClient`
-  is the seam; we have not guessed an endpoint (see `docs/METHODOLOGY.md`).
+- **Timestral client.** Resolved twice over: the team's `TimestralForecastClient`
+  implements the seam, and `forecast/timestral_adapter.py` is this module's case-A
+  adapter onto the nine-column contract. Still open: wiring it into `make backtest`
+  next to the baselines, and measuring what the event covariates add.
 - **Metro price feed.** Not explored yet. `make metro-check` is the first action
   when the account is available.
 - **Merchant Excel.** If the real file is shorter than two years, the backtest

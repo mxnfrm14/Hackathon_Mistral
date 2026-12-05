@@ -1,177 +1,188 @@
-"""Case B: no teammate client, but the SDK and a key are available.
+"""Timestral forecaster, served by the team's API.
 
-The brief's decision tree asks three questions in order:
+The server is found through TIMESTRAL_BASE_URL (comma-separated, tried in order). By
+default: http://localhost:8000 (same machine once deployed), then the public
+https://timestral.soqabee.fr.
 
-A. does a Timestral client written by a teammate already exist?
-B. if not, are the ``mistralai`` library and a key usable?
-C. if neither, fall back to the stub oracle.
+API contract, read from the server's /openapi.json and checked by hand on 2026-12-05:
 
-At the time this module was written the answers were: **A no** — the only
-occurrences of ``timestral`` in the repository are a docstring and a tool
-description in ``agents/``, and no importable adapter exists; **B yes** —
-``mistralai`` is a declared dependency and ``MISTRAL_API_KEY`` has a value in
-``.env``; so this module exists.
+    GET  /health   -> {"status": "ok", "model": "mistralai/Timestral-209M"}
+    POST /forecast {"values": [float | null, ...] or [[...], ...],          (T >= 2)
+                    "prediction_length": int,
+                    "known_covariates": [[float] * (T + h)] * C}         (optional)
+                -> {"quantile_levels": [0.01, 0.05, ..., 0.99],          (21 levels)
+                    "median":    [[h values]] * B,                         one row per series
+                    "quantiles": [[[21 values] * h]] * B}
 
-What it deliberately does not do
---------------------------------
-There is **no starter kit in the repository**, and no configuration file
-documents a Timestral endpoint, a route or a request schema. Inventing one would
-produce a client that looks finished and fails at the first real call, and the
-brief forbids exactly that ("jamais d'endpoint deviné"). So the transport is a
-single seam — :meth:`TimestralClient.request` — that raises with a
-``TODO(starter-kit)`` message naming what it needs. Filling it in is a
-twenty-line change; guessing it is a silent failure.
+`null` marks a missing week. A 2D `values` (B, T) is a batch of independent series of equal
+length; the same `known_covariates` apply to every series. Bad shapes return 422.
+Server: `timestral` 1.0.0 behind /opt/timestral/app.py on the API VM (extended 2026-12-05 to
+return the whole batch and accept known covariates). `clip_nonnegative=True` by default:
+forecasts of a non-negative history are clipped at 0.
 
-Everything around the seam is real and tested: the key is read through
-``get_settings()``, the error messages name the missing variable, and the frame
-the client returns already satisfies the nine-column contract, so swapping the
-transport in changes nothing downstream.
+Known covariates are the event calendar (`ration.events`): fully known in advance, so they
+cover the forecast weeks without leakage.
 
-The same seam doubles as the injection point for the brief's other option. If
-the team later decides to call the model through ``mistralai`` directly rather
-than through Timestral, :class:`MistralChatTransport` shows the shape of that
-call without pretending to know the prompt.
+Anti-leakage: only rows with `issued_at <= decision instant` are sent, through the same
+`visible_rows` filter as the baselines.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from functools import lru_cache
 
+import httpx
 import numpy as np
 import pandas as pd
 
 from ration.config import get_settings
+from ration.events import EVENT_NAMES, weekly_event_features
 from ration.forecast.base import (
+    WEEK,
     as_utc,
     check_horizon,
     check_variable,
-    make_forecast_frame,
     target_weeks,
     validate_forecast_frame,
     visible_rows,
 )
-from ration.forecast.quantiles import resolve
+from ration.observability.tracing import span
 
-# Environment variable holding an explicit Timestral base URL, if the team is
-# ever given one. Absent here, and its absence is the reason the transport is
-# stubbed rather than implemented.
-BASE_URL_ENV = "TIMESTRAL_BASE_URL"
-
-# Model identity recorded in the ``model_size`` column. Empty means "unknown",
-# which is the honest value until the starter kit names a model.
-DEFAULT_MODEL_SIZE = ""
-
-# How many observed weeks the stub transport uses to shape its response. Only
-# used by the fallback transport below.
-STUB_POINTS = 8
+MODEL_SIZE = "209M"
+_WANTED = {"p10": 0.1, "p50": 0.5, "p90": 0.9}
 
 
-class TimestralNotConfigured(RuntimeError):
-    """The transport has no endpoint to call. Carries the TODO for the team."""
+@dataclass(frozen=True)
+class TimestralResult:
+    """Raw answer for one series: `quantiles[step][level]`."""
+
+    quantile_levels: tuple[float, ...]
+    median: list[float]
+    quantiles: list[list[float]]
+
+    def quantile(self, level: float) -> list[float]:
+        """Forecast path at one of the served quantile levels."""
+        idx = next((i for i, q in enumerate(self.quantile_levels) if abs(q - level) < 1e-9), None)
+        if idx is None:
+            raise ValueError(f"level {level} not served; available: {self.quantile_levels}")
+        return [step[idx] for step in self.quantiles]
 
 
-@runtime_checkable
-class ForecastTransport(Protocol):
-    """The one method a real Timestral integration has to provide.
+class TimestralError(RuntimeError):
+    """The Timestral API refused the request or answered something unexpected."""
 
-    ``payload`` is what the client knows: product, variable, decision instant,
-    horizon, and the history rows it is allowed to see. A transport turns that
-    into a median per horizon (and, if the model emits them, its own quantiles).
+
+def resolve_base_url(candidates: tuple[str, ...], probe_timeout_s: float = 2.0) -> str:
+    """First candidate whose /health answers "ok" (localhost when co-hosted, else public)."""
+    errors = []
+    for url in candidates:
+        try:
+            r = httpx.get(f"{url.rstrip('/')}/health", timeout=probe_timeout_s)
+            if r.status_code == 200 and r.json().get("status") == "ok":
+                return url.rstrip("/")
+            errors.append(f"{url}: HTTP {r.status_code}")
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"{url}: {type(exc).__name__}")
+    raise TimestralError(f"no Timestral API reachable ({'; '.join(errors)})")
+
+
+@lru_cache(maxsize=1)
+def get_http() -> httpx.Client:
+    """Shared client on the first reachable TIMESTRAL_BASE_URL candidate."""
+    s = get_settings()
+    base_url = resolve_base_url(s.timestral_base_urls)
+    return httpx.Client(base_url=base_url, timeout=s.timestral_timeout_s)
+
+
+def health(http: httpx.Client | None = None) -> dict:
+    response = (http or get_http()).get("/health")
+    response.raise_for_status()
+    return response.json()
+
+
+def forecast_series(
+    values: list[float | None],
+    prediction_length: int,
+    known_covariates: list[list[float]] | None = None,
+    http: httpx.Client | None = None,
+) -> TimestralResult:
+    """Forecast one series. `None` marks a missing point. Needs at least 2 points.
+
+    `known_covariates`: one row per covariate, each `len(values) + prediction_length` long.
     """
-
-    def medians(
-        self, payload: dict[str, Any]
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-        """Return ``(centre, p10, p50, p90)``; the last three may be ``None``."""
-        ...
-
-
-@dataclass
-class StarterKitTransport:
-    """Placeholder transport: no endpoint was documented, so it refuses to guess.
-
-    Replace this class, not the client, once the starter kit arrives.
-    """
-
-    base_url: str | None = None
-    model: str = DEFAULT_MODEL_SIZE
-
-    def medians(
-        self, payload: dict[str, Any]
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-        raise TimestralNotConfigured(
-            "TODO(starter-kit): no Timestral endpoint is documented in this "
-            "repository, so none is invented here. Provide the base URL, route "
-            "and request/response schema — or write a transport implementing "
-            "ForecastTransport — and pass it as "
-            "TimestralClient(transport=...). "
-            f"({BASE_URL_ENV} is unset; product={payload.get('product')!r}, "
-            f"variable={payload.get('variable')!r})"
-        )
-
-
-@dataclass
-class MistralChatTransport:
-    """Call Mistral directly instead of Timestral, if the team prefers that.
-
-    Kept to the documented SDK surface only. The prompt is intentionally absent:
-    writing it is the modelling task, and a made-up prompt would be as
-    misleading as a made-up endpoint. ``ask`` is the seam.
-    """
-
-    model: str = ""
-
-    def medians(
-        self, payload: dict[str, Any]
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-        raise TimestralNotConfigured(
-            "TODO(starter-kit): MistralChatTransport needs a prompt and a "
-            "response schema. Implement ask() to return "
-            f"{payload.get('horizon_weeks')!r} medians and pass this transport "
-            "to TimestralClient(transport=...)."
-        )
-
-    def ask(self, prompt: str) -> str:
-        """One completion, through the shared LLM layer rather than a new client."""
-        settings = get_settings()
-        if not settings.mistral_api_key:
-            raise TimestralNotConfigured(
-                "MISTRAL_API_KEY is not set: export it or add it to .env "
-                "(see .env.exemple)."
+    if len(values) < 2:
+        raise ValueError(f"Timestral needs at least 2 points, got {len(values)}")
+    check_horizon(prediction_length)
+    payload: dict = {"values": values, "prediction_length": prediction_length}
+    if known_covariates is not None:
+        expected = len(values) + prediction_length
+        bad = [len(row) for row in known_covariates if len(row) != expected]
+        if bad:
+            raise ValueError(f"each covariate row needs {expected} values, got {bad}")
+        payload["known_covariates"] = known_covariates
+    with span(
+        "timestral.forecast",
+        as_type="tool",
+        input={
+            "n_points": len(values),
+            "prediction_length": prediction_length,
+            "n_covariates": len(known_covariates or []),
+        },
+        metadata={"model_size": MODEL_SIZE},
+    ) as obs:
+        response = (http or get_http()).post("/forecast", json=payload)
+        if response.status_code != 200:
+            raise TimestralError(f"HTTP {response.status_code}: {response.text[:300]}")
+        body = response.json()
+        try:
+            result = TimestralResult(
+                quantile_levels=tuple(body["quantile_levels"]),
+                median=list(body["median"][0]),
+                quantiles=[list(step) for step in body["quantiles"][0]],
             )
-        from mistralai.client import Mistral
+        except (KeyError, IndexError, TypeError) as exc:
+            raise TimestralError(f"unexpected response shape: {str(body)[:300]}") from exc
+        if len(result.median) != prediction_length:
+            raise TimestralError(f"asked {prediction_length} steps, got {len(result.median)}")
+        if obs is not None:
+            obs.update(output={"median": result.median})
+        return result
 
-        client = Mistral(api_key=settings.mistral_api_key)
-        response = client.chat.complete(
-            model=self.model or settings.mistral_model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return response.choices[0].message.content or ""
+
+def weekly_values(rows: pd.DataFrame) -> list[float | None]:
+    """Visible rows as a gap-free weekly series, with `None` for missing weeks."""
+    weeks = pd.to_datetime(rows["week_start"])
+    full = pd.date_range(weeks.min(), weeks.max(), freq=pd.Timedelta(WEEK))
+    series = pd.Series(rows["value"].to_numpy(dtype=float), index=weeks).reindex(full)
+    return [None if np.isnan(v) else float(v) for v in series.to_numpy()]
+
+
+def event_covariates(first_week: object, n_history: int, horizon_weeks: int) -> list[list[float]]:
+    """Event calendar rows (C, T + h) for the weeks starting at `first_week`."""
+    start = pd.Timestamp(first_week)
+    weeks = [(start + WEEK * i).date() for i in range(n_history + horizon_weeks)]
+    features = weekly_event_features(weeks)
+    return [features[name].tolist() for name in EVENT_NAMES]
 
 
 @dataclass
-class TimestralClient:
-    """The main forecaster: Timestral behind the shared protocol.
+class TimestralForecastClient:
+    """`ForecastClient` backed by the Timestral API. Same contract as the baselines.
 
-    Until the transport is filled in, every call raises
-    :class:`TimestralNotConfigured` with the outstanding TODO. That is a
-    deliberate choice over silently degrading to a baseline: a report that says
-    "timestral" while running persistence would be a lie, and the stub oracle
-    already covers the "keep the pipeline running" case under its own label.
+    With `use_events=True` (default) the event calendar is sent as known covariates, and
+    the client is named "timestral_events" so backtests can compare both variants.
     """
 
     history: pd.DataFrame
-    transport: ForecastTransport = field(default_factory=StarterKitTransport)
-    name: str = "timestral"
-    model_size: str = DEFAULT_MODEL_SIZE
-    calibrator: Any = None
-    method: str | None = None
+    use_events: bool = True
+    name: str = ""
+    model_size: str = MODEL_SIZE
+    http: httpx.Client | None = field(default=None, repr=False)
 
-    @property
-    def base_url(self) -> str | None:
-        return os.environ.get(BASE_URL_ENV) or None
+    def __post_init__(self) -> None:
+        if not self.name:
+            self.name = "timestral_events" if self.use_events else "timestral"
 
     def forecast(
         self,
@@ -185,140 +196,17 @@ class TimestralClient:
         as_of = as_utc(issued_at)
         rows = visible_rows(self.history, product, variable, as_of)
 
-        payload = {
-            "product": product,
-            "variable": variable,
-            "issued_at": as_of.isoformat(),
-            "horizon_weeks": horizon_weeks,
-            # Only what the decision may see. The history handed to the
-            # transport is already filtered, so a transport cannot leak even by
-            # accident.
-            "history": rows.loc[:, ["week_start", "value"]].to_dict("records"),
-        }
-        centre, native_p10, native_p50, native_p90 = self.transport.medians(payload)
-        centre = np.asarray(centre, dtype=float)
-        if centre.size != horizon_weeks:
-            raise ValueError(
-                f"{self.name}: transport returned {centre.size} medians, "
-                f"expected {horizon_weeks}"
-            )
-
-        weeks = target_weeks(rows["week_start"].iloc[-1], horizon_weeks)
-        # The native band is only a placeholder for the log-symmetric case; if
-        # the transport emitted its own quantiles, they are used verbatim below.
-        sigma = np.full(horizon_weeks, 0.10) * np.sqrt(np.arange(1, horizon_weeks + 1))
-        frame = make_forecast_frame(
-            weeks,
-            centre,
-            sigma,
-            product=product,
-            variable=variable,
-            issued_at=as_of,
-            source=self.name,
-            model_size=self.model_size,
+        values = weekly_values(rows)
+        covariates = (
+            event_covariates(rows["week_start"].iloc[0], len(values), horizon_weeks)
+            if self.use_events
+            else None
         )
-
-        offsets = None
-        if self.calibrator is not None:
-            offsets = [
-                self.calibrator.band(product, variable, step)
-                for step in range(1, horizon_weeks + 1)
-            ]
-        frame = resolve(frame, offsets, self.method)
-
-        if native_p10 is not None and native_p90 is not None:
-            # The model emits quantiles natively: keep them, and record that the
-            # native path was taken in docs/DECISIONS.md.
-            frame["p10"] = np.asarray(native_p10, dtype=float)
-            frame["p90"] = np.asarray(native_p90, dtype=float)
-            if native_p50 is not None:
-                frame["p50"] = np.asarray(native_p50, dtype=float)
-            frame = _repair(frame)
+        result = forecast_series(values, horizon_weeks, covariates, http=self.http)
+        frame = pd.DataFrame(
+            {
+                "target_week": target_weeks(rows["week_start"].iloc[-1], horizon_weeks),
+                **{col: result.quantile(level) for col, level in _WANTED.items()},
+            }
+        )
         return validate_forecast_frame(frame, horizon_weeks)
-
-
-def _repair(frame: pd.DataFrame) -> pd.DataFrame:
-    """Re-apply the band invariant after replacing quantiles from outside."""
-    from ration.forecast.base import enforce_band
-
-    band = enforce_band(
-        frame["p10"].to_numpy(dtype=float),
-        frame["p50"].to_numpy(dtype=float),
-        frame["p90"].to_numpy(dtype=float),
-    )
-    for column in ("p10", "p50", "p90"):
-        frame[column] = band[column].to_numpy()
-    return frame
-
-
-def default_client(history: pd.DataFrame) -> Any:
-    """The main client this checkout can actually run, with its case named.
-
-    Returns the Timestral client when the SDK and a key are present, and the
-    stub oracle otherwise. Callers get a working client either way, and the
-    ``source`` column tells a reader which one answered.
-    """
-    from ration.forecast.stub import StubForecastClient
-
-    settings = get_settings()
-    if not settings.mistral_api_key:
-        return StubForecastClient(history)
-    try:
-        import mistralai  # noqa: F401
-    except ImportError:
-        return StubForecastClient(history)
-    return TimestralClient(history)
-
-
-def describe_case() -> dict[str, object]:
-    """Report which branch of the decision tree this checkout is on.
-
-    Printed by ``make forecast`` and copied into ``docs/DECISIONS.md`` so the
-    choice is auditable rather than remembered.
-    """
-    settings = get_settings()
-    has_sdk = False
-    try:
-        import mistralai  # noqa: F401
-
-        has_sdk = True
-    except ImportError:
-        pass
-
-    teammate_adapter = _find_teammate_adapter()
-    if teammate_adapter:
-        case = "A"
-    elif has_sdk and settings.mistral_api_key:
-        case = "B"
-    else:
-        case = "C"
-
-    return {
-        "case": case,
-        "teammate_adapter": teammate_adapter,
-        "mistralai_installed": has_sdk,
-        "api_key_present": bool(settings.mistral_api_key),
-        "starter_kit_present": False,
-        "base_url_present": bool(os.environ.get(BASE_URL_ENV)),
-        "transport": "StarterKitTransport (TODO(starter-kit))" if case == "B" else "stub",
-    }
-
-
-def _find_teammate_adapter() -> str | None:
-    """Look for an existing Timestral adapter outside this module.
-
-    A teammate's adapter is used as-is when it appears, per case A. The search
-    is deliberately shallow and side-effect free: a module attribute scan, no
-    imports of arbitrary paths.
-    """
-    import importlib
-
-    for module_name in ("ration.backtest.timestral", "ration.timestral", "ration.llm"):
-        try:
-            module = importlib.import_module(module_name)
-        except ImportError:
-            continue
-        for attribute in ("TimestralClient", "TimestralForecaster", "forecast"):
-            if hasattr(module, attribute):
-                return f"{module_name}.{attribute}"
-    return None

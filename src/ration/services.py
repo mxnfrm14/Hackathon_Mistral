@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 
 from ration import db, llm
+from ration.forecast import timestral
 from ration.observability.tracing import get_langfuse
 
 
@@ -25,10 +26,20 @@ def _check_mistral() -> str:
     return f"{len(models.data or [])} models available"
 
 
+def _check_timestral() -> str:
+    info = timestral.health()
+    if info.get("status") != "ok":
+        raise RuntimeError(f"unhealthy: {info}")
+    result = timestral.forecast_series([1.0, 2.0, 3.0, 4.0], prediction_length=2)
+    url = timestral.get_http().base_url
+    return f"{info.get('model')} at {url}, test forecast {[round(v, 2) for v in result.median]}"
+
+
 CHECKS: dict[str, Callable[[], str]] = {
     "clickhouse": _check_clickhouse,
     "langfuse": _check_langfuse,
     "mistral": _check_mistral,
+    "timestral": _check_timestral,
 }
 
 

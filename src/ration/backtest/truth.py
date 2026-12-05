@@ -55,9 +55,7 @@ class TruthStore:
         if missing:
             raise ValueError(f"market frame missing columns {missing}")
 
-        self.market = self.market.sort_values(
-            ["product", "week_start"], ignore_index=True
-        )
+        self.market = self.market.sort_values(["product", "week_start"], ignore_index=True)
         self._weeks = {
             str(product): tuple(group["week_start"])
             for product, group in self.market.groupby("product", sort=True)
@@ -141,7 +139,5 @@ class TruthStore:
         """The realised row for ``product`` at week index ``week``."""
         frame = self.realised(product)
         if not 0 <= week < len(frame):
-            raise IndexError(
-                f"week {week} out of range for {product!r} (0..{len(frame) - 1})"
-            )
+            raise IndexError(f"week {week} out of range for {product!r} (0..{len(frame) - 1})")
         return frame.iloc[week]

@@ -399,6 +399,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "clickhouse-connect" },
+    { name = "httpx" },
     { name = "langfuse" },
     { name = "mistralai" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -418,6 +419,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "clickhouse-connect", specifier = ">=1.14.0" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "langfuse", specifier = ">=5.3.0" },
     { name = "mistralai", specifier = ">=3.11.0" },
     { name = "numpy", specifier = ">=1.26" },

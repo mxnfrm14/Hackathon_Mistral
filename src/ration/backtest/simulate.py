@@ -150,9 +150,7 @@ class StockSimulator:
     def begin_week(self, week: int) -> float:
         """Receive this week's arrivals. Returns the kilos added."""
         if self._last_week is not None and week <= self._last_week:
-            raise ValueError(
-                f"weeks must increase: got {week} after {self._last_week}"
-            )
+            raise ValueError(f"weeks must increase: got {week} after {self._last_week}")
         self._last_week = week
 
         incoming = self._arrivals.pop(week, 0.0)
@@ -315,9 +313,7 @@ def simulate_plan(
         if kg <= 0:
             continue
         if not 0 <= week < len(frame):
-            raise IndexError(
-                f"purchase week {week} outside the realised range 0..{len(frame) - 1}"
-            )
+            raise IndexError(f"purchase week {week} outside the realised range 0..{len(frame) - 1}")
         price = float(frame.iloc[week]["price_eur"])
         sim.register_purchase(week, kg, price)
         if week_start <= week + lag_weeks < week_stop:

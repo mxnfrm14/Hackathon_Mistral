@@ -106,8 +106,7 @@ class Strategy(Protocol):
 
     name: str
 
-    def decide(self, ctx: WeekContext) -> Plan:
-        ...
+    def decide(self, ctx: WeekContext) -> Plan: ...
 
 
 def _coverage_demand(ctx: WeekContext, coverage_week: int) -> float:
@@ -205,9 +204,7 @@ class PipelineStrategy:
             if extra > 0.0 and kg > 0.0:
                 kg += extra
                 early_coverage = coverage + self.lookahead_weeks
-                self._credits[early_coverage] = (
-                    self._credits.get(early_coverage, 0.0) + extra
-                )
+                self._credits[early_coverage] = self._credits.get(early_coverage, 0.0) + extra
 
         return [Purchase(week=ctx.week, kg=kg)]
 

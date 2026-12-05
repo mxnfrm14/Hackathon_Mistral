@@ -79,14 +79,12 @@ def _fmt_delta(interval: Interval | None) -> str:
     if not np.isfinite(interval.point):
         return "n/a"
     sign = "+" if interval.point > 0 else ""
-    return (
-        f"{sign}{interval.point:.3f} "
-        f"[{interval.low:+.3f}, {interval.high:+.3f}]"
-    )
+    return f"{sign}{interval.point:.3f} [{interval.low:+.3f}, {interval.high:+.3f}]"
 
 
-def price_episodes(prices: np.ndarray, threshold: float = EPISODE_THRESHOLD,
-                   trailing: int = EPISODE_TRAILING_WEEKS) -> int:
+def price_episodes(
+    prices: np.ndarray, threshold: float = EPISODE_THRESHOLD, trailing: int = EPISODE_TRAILING_WEEKS
+) -> int:
     """Weeks whose price sits more than ``threshold`` above its trailing mean.
 
     Counted, not modelled. It tells the reader how many genuine buying
@@ -116,9 +114,7 @@ def collect_headlines(
 
     for name, strategy_report in report.strategies.items():
         for product in sorted(strategy_report.weekly["product"].unique()):
-            weekly = strategy_report.weekly.loc[
-                strategy_report.weekly["product"] == product
-            ]
+            weekly = strategy_report.weekly.loc[strategy_report.weekly["product"] == product]
             cost = weekly["cost_eur"].to_numpy(dtype=float)
             sold = weekly["sold_kg"].to_numpy(dtype=float)
             interval = bootstrap_cost_per_kg(cost, sold, resamples=resamples, seed=seed)
@@ -141,9 +137,7 @@ def collect_headlines(
                     seed=seed,
                 )
 
-            total = strategy_report.totals.loc[
-                strategy_report.totals["product"] == product
-            ].iloc[0]
+            total = strategy_report.totals.loc[strategy_report.totals["product"] == product].iloc[0]
             rows.append(
                 HeadlineRow(
                     strategy=name,
@@ -340,9 +334,7 @@ def _pooled_table(report: SliceReport, resamples: int) -> str:
         "| --- | --- | ---: | ---: | ---: |",
     ]
     for name, strategy_report in report.strategies.items():
-        total = strategy_report.totals.loc[
-            strategy_report.totals["product"] == "all"
-        ].iloc[0]
+        total = strategy_report.totals.loc[strategy_report.totals["product"] == "all"].iloc[0]
         interval = bootstrap_cost_per_kg(
             strategy_report.weekly["cost_eur"].to_numpy(dtype=float),
             strategy_report.weekly["sold_kg"].to_numpy(dtype=float),
@@ -490,9 +482,7 @@ def main() -> None:
 
     clients = default_clients(market)
     report = run_slice(store, params, window, clients=clients)
-    placebo_costs = placebo_distribution(
-        store, params, window, clients, draws=PLACEBO_DRAWS
-    )
+    placebo_costs = placebo_distribution(store, params, window, clients, draws=PLACEBO_DRAWS)
 
     path = build_report(report, store, placebo_costs=placebo_costs)
     pooled = report.baseline_report().totals

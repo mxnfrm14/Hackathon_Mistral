@@ -1,299 +1,402 @@
-"""Case B's client: the seam, the contract, and what it refuses to invent.
+"""Case A: the team's Timestral client exists, and this module only adapts it.
 
-There is no Timestral endpoint in this repository, so the interesting claims are
-negative ones plus the contract the rest of the pipeline depends on:
+The claims under test are the ones that make the adapter worth having and the
+ones a future edit could quietly break:
 
-* the default transport refuses to guess an endpoint, and says so with a TODO;
-* a transport that does exist is plumbed through untouched, and its median count
-  is checked rather than trusted;
-* the history handed to a transport carries only rows the decision may see, so a
-  transport cannot leak even by accident;
-* the frame that comes back satisfies the nine-column contract, whichever branch
-  of the decision tree the checkout is on.
+* the case is detected as **A**, naming the team's client, and the detection
+  touches no network;
+* their four-column frame comes back as this module's nine-column one, with the
+  numbers copied and never recomputed;
+* the model's own quantiles survive the trip, because Timestral serves them
+  natively and residual calibration must not be layered on top;
+* a client that names itself (``timestral_events`` vs ``timestral``) keeps its
+  own name, so the report can compare the two variants.
 
-The engine-level leakage guarantee is tested in ``tests/test_no_leakage.py`` by
-the backtest owner; the tests here cover the forecaster's own seam, which is the
-part they cannot see.
+Everything here is offline. The team's client is driven through
+``httpx.MockTransport``, which is the same fixture style their own
+``tests/test_timestral.py`` uses, so no test needs a server or a key.
 """
 
 from __future__ import annotations
 
+import json
+
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
 
-from ration.config import Settings
-from ration.forecast.base import FORECAST_COLUMNS, as_utc, validate_forecast_frame
+from ration.forecast.base import (
+    CORE_COLUMNS,
+    FORECAST_COLUMNS,
+    enrich_frame,
+    validate_forecast_frame,
+)
 from ration.forecast.stub import StubForecastClient
-from ration.forecast.timestral import (
-    MistralChatTransport,
-    StarterKitTransport,
-    TimestralClient,
-    TimestralNotConfigured,
+from ration.forecast.timestral import TimestralForecastClient
+from ration.forecast.timestral_adapter import (
+    DEFAULT_SOURCE,
+    TEAM_CLIENT_ATTRIBUTE,
+    TimestralAdapter,
     default_client,
     describe_case,
+    team_client_class,
 )
 
+# The 21 levels the API serves, as their client reads them.
+LEVELS = [
+    0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5,
+    0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99,
+]  # fmt: skip
+
+HORIZON = 4
 FLOUR = "flour"
 PRICE = "purchase_price_eur"
 DEMAND = "demand_kg"
-HORIZON = 8
 
 
-@pytest.fixture(scope="module")
-def history(market: pd.DataFrame) -> pd.DataFrame:
-    """The market frame, which is what every forecaster is handed."""
-    return market
+def fake_api(sent: list[dict], status: int = 200) -> httpx.Client:
+    """Answer like the real API: quantile q is ``last + 100*q + step``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if status != 200:
+            return httpx.Response(status, text="boom")
+        last = next(v for v in reversed(body["values"]) if v is not None)
+        h = body["prediction_length"]
+        quantiles = [[last + 100 * q + step for q in LEVELS] for step in range(h)]
+        median = [row[LEVELS.index(0.5)] for row in quantiles]
+        return httpx.Response(
+            200,
+            json={
+                "quantile_levels": LEVELS,
+                "median": [median],
+                "quantiles": [quantiles],
+            },
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://fake")
 
 
-def _origin(history: pd.DataFrame, week: int = 60) -> pd.Timestamp:
-    rows = history.loc[history["product"] == FLOUR].sort_values("week_start")
-    return pd.Timestamp(rows["issued_at"].iloc[week])
-
-
-class _Recorder:
-    """A transport that answers and remembers what it was asked."""
-
-    def __init__(self, centre: np.ndarray | None = None) -> None:
-        self.seen: list[dict] = []
-        self._centre = centre
-
-    def medians(self, payload: dict):
-        self.seen.append(payload)
-        size = payload["horizon_weeks"]
-        centre = self._centre if self._centre is not None else np.full(size, 2.0)
-        return centre, None, None, None
-
-
-class _NativeTransport(_Recorder):
-    """A transport that emits its own quantiles, as a real model may."""
-
-    def medians(self, payload: dict):
-        self.seen.append(payload)
-        size = payload["horizon_weeks"]
-        centre = np.full(size, 2.0)
-        p10 = np.full(size, 1.6)
-        p50 = np.full(size, 2.0)
-        p90 = np.full(size, 2.6)
-        return centre, p10, p50, p90
-
-
-def test_the_default_transport_refuses_to_invent_an_endpoint(history) -> None:
-    client = TimestralClient(history)
-    with pytest.raises(TimestralNotConfigured) as raised:
-        client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-    message = str(raised.value)
-    assert "TODO(starter-kit)" in message
-    assert "TIMESTRAL_BASE_URL" in message
-
-
-def test_the_default_transport_names_the_request_it_could_not_make(history) -> None:
-    client = TimestralClient(history)
-    with pytest.raises(TimestralNotConfigured, match="product='flour'"):
-        client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-
-
-def test_the_mistral_transport_also_refuses_without_a_prompt(history) -> None:
-    client = TimestralClient(history, transport=MistralChatTransport())
-    with pytest.raises(TimestralNotConfigured, match=r"TODO\(starter-kit\)"):
-        client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-
-
-def test_a_transport_is_used_as_is_and_returns_the_contract(history) -> None:
-    transport = _Recorder()
-    client = TimestralClient(history, transport=transport)
-    frame = client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-
-    assert list(frame.columns) == list(FORECAST_COLUMNS)
-    validate_forecast_frame(frame, HORIZON)
-    assert len(frame) == HORIZON
-    assert set(frame["source"]) == {"timestral"}
-    assert (frame["p10"] <= frame["p50"]).all()
-    assert (frame["p50"] <= frame["p90"]).all()
-
-
-def test_the_transport_only_sees_rows_the_decision_may_read(history) -> None:
-    """The anti-leakage claim at this seam: the payload's history is filtered."""
-    transport = _Recorder()
-    client = TimestralClient(history, transport=transport)
-    origin = _origin(history)
-
-    client.forecast(FLOUR, PRICE, origin, HORIZON)
-
-    payload = transport.seen[0]
-    assert payload["issued_at"] == origin.isoformat()
-    observed = [pd.Timestamp(row["week_start"]) for row in payload["history"]]
-    # week_start is a naive date; the decision instant is UTC.
-    cutoff = pd.Timestamp(origin.tz_localize(None)).normalize()
-    assert observed, "the transport must be given a history, not an empty list"
-    assert all(week <= cutoff for week in observed), "a future week reached the transport"
-
-
-def test_a_transport_cannot_leak_even_if_the_history_does(history) -> None:
-    """Truncating the history leaves the payload's history unchanged."""
-    full = _Recorder()
-    TimestralClient(history, transport=full).forecast(
-        FLOUR, PRICE, _origin(history), HORIZON
+def history(weeks: list[str], values: list[float]) -> pd.DataFrame:
+    """A market frame with just enough columns for ``visible_rows``."""
+    week_start = pd.to_datetime(weeks).date
+    return pd.DataFrame(
+        {
+            "product": FLOUR,
+            "week_start": week_start,
+            "issued_at": [
+                pd.Timestamp(w, tz="UTC") + pd.Timedelta(hours=6) for w in weeks
+            ],
+            "demand_kg": values,
+            "price_eur": values,
+        }
     )
 
-    origin = _origin(history)
-    truncated = history.loc[history["issued_at"] <= origin].reset_index(drop=True)
-    short = _Recorder()
-    TimestralClient(truncated, transport=short).forecast(FLOUR, PRICE, origin, HORIZON)
 
-    assert full.seen[0]["history"] == short.seen[0]["history"]
-
-
-def test_a_transport_that_returns_the_wrong_length_is_refused(history) -> None:
-    transport = _Recorder(centre=np.full(3, 2.0))
-    client = TimestralClient(history, transport=transport)
-    with pytest.raises(ValueError, match="3 medians, expected 8"):
-        client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
+@pytest.fixture
+def hist() -> pd.DataFrame:
+    return history(
+        ["2025-01-06", "2025-01-13", "2025-01-20", "2025-01-27"], [10, 20, 30, 40]
+    )
 
 
-def test_native_quantiles_from_the_transport_are_kept(history) -> None:
-    client = TimestralClient(history, transport=_NativeTransport())
-    frame = client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-
-    np.testing.assert_allclose(frame["p10"].to_numpy(), 1.6)
-    np.testing.assert_allclose(frame["p50"].to_numpy(), 2.0)
-    np.testing.assert_allclose(frame["p90"].to_numpy(), 2.6)
-    assert (frame["p10"] <= frame["p50"]).all()
-    assert (frame["p50"] <= frame["p90"]).all()
+@pytest.fixture
+def origin() -> pd.Timestamp:
+    # The decision instant of the last observed week: the normal case.
+    return pd.Timestamp("2025-01-27 06:00", tz="UTC")
 
 
-def test_native_quantiles_that_cross_are_repaired(history) -> None:
-    """A model emitting p10 > p50 must not break the contract downstream."""
-
-    class _Crossed(_NativeTransport):
-        def medians(self, payload: dict):
-            size = payload["horizon_weeks"]
-            centre = np.full(size, 2.0)
-            return (
-                centre,
-                np.full(size, 2.4),  # p10 above p50: wrong, and must be fixed
-                np.full(size, 2.0),
-                np.full(size, 1.7),  # p90 below p50: also wrong
-            )
-
-    client = TimestralClient(history, transport=_Crossed())
-    frame = client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-    validate_forecast_frame(frame, HORIZON)
-    assert (frame["p10"] <= frame["p50"]).all()
-    assert (frame["p50"] <= frame["p90"]).all()
-
-
-def test_the_median_is_honoured_for_every_variable(history) -> None:
-    transport = _Recorder(centre=np.arange(1, HORIZON + 1, dtype=float))
-    client = TimestralClient(history, transport=transport)
-    for variable in (PRICE, DEMAND):
-        frame = client.forecast(FLOUR, variable, _origin(history), HORIZON)
-        np.testing.assert_allclose(frame["p50"].to_numpy(), np.arange(1, HORIZON + 1))
-
-
-def test_the_failure_message_mentions_the_environment_variable(
-    history, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("TIMESTRAL_BASE_URL", raising=False)
-    assert TimestralClient(history).base_url is None
-    monkeypatch.setenv("TIMESTRAL_BASE_URL", "https://example.invalid")
-    assert TimestralClient(history).base_url == "https://example.invalid"
+def adapter(hist: pd.DataFrame, sent: list[dict] | None = None, **kwargs):
+    """An adapter around the team's client, wired to a fake API."""
+    sent = [] if sent is None else sent
+    client = TimestralForecastClient(hist, http=fake_api(sent), **kwargs)
+    return TimestralAdapter(hist, client=client)
 
 
 # ---------------------------------------------------------------------------
-# Case detection. The branch is a property of the checkout, so these tests pin
-# the reporting rather than the branch itself: whatever this machine happens to
-# have installed, describe_case must name it honestly.
+# Case detection
 # ---------------------------------------------------------------------------
 
 
-def _settings_without_key() -> Settings:
-    return Settings(
-        mistral_api_key=None,
-        mistral_model="mistral-large-latest",
-        mistral_price_input_per_mtok=None,
-        mistral_price_output_per_mtok=None,
-        langfuse_public_key=None,
-        langfuse_secret_key=None,
-        langfuse_base_url="https://cloud.langfuse.com",
-        clickhouse_host=None,
-        clickhouse_port=443,
-        clickhouse_user="default",
-        clickhouse_password="",
-        clickhouse_database="ration",
-        clickhouse_secure=True,
-    )
-
-
-def test_describe_case_reports_a_branch_and_an_honest_transport() -> None:
+def test_the_team_client_is_importable_so_the_case_is_a() -> None:
+    assert team_client_class() is TimestralForecastClient
     report = describe_case()
-    assert report["case"] in {"A", "B", "C"}
-    assert report["starter_kit_present"] is False
-    if report["case"] != "B":
-        assert report["transport"] == "stub"
-    assert isinstance(report["mistralai_installed"], bool)
-    assert isinstance(report["api_key_present"], bool)
-
-
-def test_without_a_key_the_working_client_is_the_stub(
-    history, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "ration.forecast.timestral.get_settings", lambda: _settings_without_key()
+    assert report["case"] == "A"
+    assert report["teammate_adapter"] == (
+        "ration.forecast.timestral." + TEAM_CLIENT_ATTRIBUTE
     )
-    client = default_client(history)
-    assert isinstance(client, StubForecastClient)
-    frame = client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
-    validate_forecast_frame(frame, HORIZON)
+    assert report["starter_kit_present"] is True
 
 
-def test_without_a_key_the_case_is_c(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "ration.forecast.timestral.get_settings", lambda: _settings_without_key()
-    )
+def test_detection_does_not_probe_the_network() -> None:
+    """``make test`` must not depend on a server being up."""
     report = describe_case()
-    assert report["case"] == "C"
-    assert report["api_key_present"] is False
-    assert report["transport"] == "stub"
+    assert report["reachability"] == "not probed"
+    # The URLs are reported as configured, not as reachable.
+    assert isinstance(report["base_urls"], list)
+    assert all(isinstance(url, str) for url in report["base_urls"])
 
 
-def test_the_case_report_carries_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A report committed to the repo must not quote the key it found."""
+def test_the_case_report_carries_no_secret() -> None:
     report = describe_case()
     for value in report.values():
         if isinstance(value, str):
             assert "sk-" not in value
-            assert len(value) < 120
+            assert len(value) < 200
 
 
-def test_a_native_band_does_not_bypass_the_horizon_check(history) -> None:
-    class _ShortNative(_Recorder):
-        def medians(self, payload: dict):
-            self.seen.append(payload)
-            size = payload["horizon_weeks"] - 1
-            return (
-                np.full(size, 2.0),
-                np.full(size, 1.6),
-                np.full(size, 2.0),
-                np.full(size, 2.6),
-            )
-
-    client = TimestralClient(history, transport=_ShortNative())
-    with pytest.raises(ValueError, match="expected 8"):
-        client.forecast(FLOUR, PRICE, _origin(history), HORIZON)
+def test_default_client_is_the_adapter_on_case_a(hist: pd.DataFrame) -> None:
+    client = default_client(hist)
+    assert isinstance(client, TimestralAdapter)
 
 
-def test_the_decision_instant_is_normalised_to_utc(history) -> None:
-    transport = _Recorder()
-    client = TimestralClient(history, transport=transport)
-    origin = _origin(history)
-    client.forecast(FLOUR, PRICE, origin.to_pydatetime(), HORIZON)
-    payload = transport.seen[0]
-    assert payload["issued_at"].endswith("+00:00")
-    assert as_utc(payload["issued_at"]) == origin
+def test_default_client_falls_back_to_the_stub_without_the_team_client(
+    hist: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ration.forecast.timestral_adapter.team_client_class", lambda: None
+    )
+    assert isinstance(default_client(hist), StubForecastClient)
 
 
-def test_the_starter_kit_transport_is_the_documented_seam() -> None:
-    transport = StarterKitTransport()
-    with pytest.raises(TimestralNotConfigured, match="ForecastTransport"):
-        transport.medians({"product": FLOUR, "variable": PRICE, "horizon_weeks": HORIZON})
+# ---------------------------------------------------------------------------
+# The adapter's contract
+# ---------------------------------------------------------------------------
+
+
+def test_the_adapter_returns_the_nine_column_contract(hist, origin) -> None:
+    frame = adapter(hist).forecast(FLOUR, PRICE, origin, HORIZON)
+
+    assert list(frame.columns) == list(FORECAST_COLUMNS)
+    assert len(frame) == HORIZON
+    validate_forecast_frame(frame, HORIZON)
+    assert (frame["p10"] <= frame["p50"]).all()
+    assert (frame["p50"] <= frame["p90"]).all()
+
+
+def test_the_adapter_stamps_the_metadata_the_model_cannot_know(hist, origin) -> None:
+    frame = adapter(hist).forecast(FLOUR, PRICE, origin, HORIZON)
+
+    assert set(frame["product"]) == {FLOUR}
+    assert set(frame["variable"]) == {PRICE}
+    assert all(frame["issued_at"] == origin)
+    assert all(frame["model_size"] != ""), "a row should name the model that made it"
+
+
+def test_the_numbers_are_copied_not_recomputed(hist, origin) -> None:
+    """The adapter must not alter a single quantile the model produced."""
+    team = TimestralForecastClient(hist, use_events=False, http=fake_api([]))
+    core = team.forecast(FLOUR, PRICE, origin, HORIZON)
+    enriched = TimestralAdapter(hist, client=team).forecast(
+        FLOUR, PRICE, origin, HORIZON
+    )
+
+    for column in CORE_COLUMNS:
+        np.testing.assert_allclose(
+            pd.to_numeric(enriched[column], errors="coerce"),
+            pd.to_numeric(core[column], errors="coerce"),
+        )
+
+
+def test_native_quantiles_survive_the_adapter(hist, origin) -> None:
+    """Timestral serves its own band; residual calibration must not overwrite it."""
+    team = TimestralForecastClient(hist, use_events=False, http=fake_api([]))
+    core = team.forecast(FLOUR, PRICE, origin, HORIZON)
+
+    # The fake API's band is wide by construction, so a re-derived gaussian band
+    # would be visibly narrower.
+    enriched = TimestralAdapter(hist, client=team).forecast(
+        FLOUR, PRICE, origin, HORIZON
+    )
+    np.testing.assert_allclose(enriched["p10"], core["p10"])
+    np.testing.assert_allclose(enriched["p90"], core["p90"])
+    assert (enriched["p90"] - enriched["p10"]).gt(0).all()
+
+
+def test_a_calibrator_is_accepted_but_not_applied(hist, origin) -> None:
+    """Accepted for signature uniformity; native quantiles take precedence."""
+    from ration.forecast.quantiles import ResidualCalibrator
+
+    def team() -> TimestralForecastClient:
+        return TimestralForecastClient(hist, use_events=False, http=fake_api([]))
+
+    with_calibrator = TimestralAdapter(
+        hist, client=team(), calibrator=ResidualCalibrator()
+    )
+    without = TimestralAdapter(hist, client=team())
+    pd.testing.assert_frame_equal(
+        with_calibrator.forecast(FLOUR, PRICE, origin, HORIZON),
+        without.forecast(FLOUR, PRICE, origin, HORIZON),
+    )
+
+
+def test_the_client_keeps_its_own_name(hist) -> None:
+    """The events variant is a different model and must say so."""
+    with_events = TimestralForecastClient(hist, use_events=True, http=fake_api([]))
+    without = TimestralForecastClient(hist, use_events=False, http=fake_api([]))
+
+    assert TimestralAdapter(hist, client=with_events).name == "timestral_events"
+    assert TimestralAdapter(hist, client=without).name == "timestral"
+
+
+def test_the_adapter_source_is_a_known_source(hist, origin) -> None:
+    frame = adapter(hist).forecast(FLOUR, PRICE, origin, HORIZON)
+    # validate_forecast_frame already rejects an unknown source; assert the
+    # specific value so a rename shows up here too.
+    assert set(frame["source"]) <= {"timestral", "timestral_events"}
+    assert DEFAULT_SOURCE == "timestral"
+
+
+def test_every_variable_is_forecast_the_same_way(hist, origin) -> None:
+    client = adapter(hist)
+    for variable in (DEMAND, PRICE):
+        frame = client.forecast(FLOUR, variable, origin, HORIZON)
+        validate_forecast_frame(frame, HORIZON)
+        assert set(frame["variable"]) == {variable}
+
+
+# ---------------------------------------------------------------------------
+# Anti-leakage at this seam
+# ---------------------------------------------------------------------------
+
+
+def test_the_adapter_only_sends_rows_the_decision_may_read(hist) -> None:
+    sent: list[dict] = []
+    origin = pd.Timestamp("2025-01-20 06:00", tz="UTC")
+
+    adapter(hist, sent=sent).forecast(FLOUR, DEMAND, origin, HORIZON)
+
+    assert sent[0]["values"] == [10.0, 20.0, 30.0], "the 40 was issued later"
+
+
+def test_truncating_the_history_leaves_the_payload_unchanged(hist) -> None:
+    origin = pd.Timestamp("2025-01-20 06:00", tz="UTC")
+
+    full_sent: list[dict] = []
+    adapter(hist, sent=full_sent).forecast(FLOUR, DEMAND, origin, HORIZON)
+
+    truncated = hist.loc[hist["issued_at"] <= origin].reset_index(drop=True)
+    short_sent: list[dict] = []
+    adapter(truncated, sent=short_sent).forecast(FLOUR, DEMAND, origin, HORIZON)
+
+    assert full_sent[0]["values"] == short_sent[0]["values"]
+
+
+def test_a_future_row_cannot_reach_the_payload(hist) -> None:
+    """Poisoning the future must not change the forecast."""
+    origin = pd.Timestamp("2025-01-20 06:00", tz="UTC")
+    poisoned = hist.copy()
+    poisoned.loc[poisoned["issued_at"] > origin, ["demand_kg", "price_eur"]] = 9999.0
+
+    clean_sent: list[dict] = []
+    poisoned_sent: list[dict] = []
+    adapter(hist, sent=clean_sent).forecast(FLOUR, DEMAND, origin, HORIZON)
+    adapter(poisoned, sent=poisoned_sent).forecast(FLOUR, DEMAND, origin, HORIZON)
+
+    assert clean_sent[0]["values"] == poisoned_sent[0]["values"]
+    assert 9999.0 not in poisoned_sent[0]["values"]
+
+
+def test_an_api_error_is_reported_against_the_client(hist, origin) -> None:
+    from ration.forecast.timestral import TimestralError
+
+    client = TimestralForecastClient(hist, use_events=False, http=fake_api([], status=500))
+    with pytest.raises(TimestralError, match="HTTP 500"):
+        TimestralAdapter(hist, client=client).forecast(FLOUR, PRICE, origin, HORIZON)
+
+
+def test_the_adapter_refuses_to_invent_a_client_when_none_exists(
+    hist: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ration.forecast.timestral_adapter.team_client_class", lambda: None
+    )
+    with pytest.raises(ImportError, match="not on case A"):
+        TimestralAdapter(hist)
+
+
+# ---------------------------------------------------------------------------
+# enrich_frame, the primitive the adapter is built on
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_frame_adds_metadata_and_keeps_the_numbers() -> None:
+    core = pd.DataFrame(
+        {
+            "target_week": [pd.Timestamp("2025-02-03").date(), pd.Timestamp("2025-02-10").date()],
+            "p10": [1.0, 2.0],
+            "p50": [1.5, 2.5],
+            "p90": [2.0, 3.0],
+        }
+    )
+    issued = pd.Timestamp("2025-01-27 06:00", tz="UTC")
+
+    enriched = enrich_frame(
+        core,
+        product=FLOUR,
+        variable=PRICE,
+        issued_at=issued,
+        source="timestral",
+        model_size="209M",
+    )
+
+    assert list(enriched.columns) == list(FORECAST_COLUMNS)
+    np.testing.assert_allclose(enriched["p50"], core["p50"])
+    assert set(enriched["source"]) == {"timestral"}
+    assert set(enriched["model_size"]) == {"209M"}
+    assert all(enriched["issued_at"] == issued)
+    validate_forecast_frame(enriched, len(core))
+
+
+def test_enrich_frame_refuses_a_frame_missing_core_columns() -> None:
+    broken = pd.DataFrame({"target_week": [], "p10": []})
+    with pytest.raises(ValueError, match="missing columns"):
+        enrich_frame(
+            broken,
+            product=FLOUR,
+            variable=PRICE,
+            issued_at=pd.Timestamp("2025-01-27 06:00", tz="UTC"),
+            source="timestral",
+        )
+
+
+def test_enrich_frame_refuses_an_unknown_variable() -> None:
+    core = pd.DataFrame(
+        {
+            "target_week": [pd.Timestamp("2025-02-03").date()],
+            "p10": [1.0],
+            "p50": [1.5],
+            "p90": [2.0],
+        }
+    )
+    with pytest.raises(ValueError, match="unknown variable"):
+        enrich_frame(
+            core,
+            product=FLOUR,
+            variable="not_a_variable",
+            issued_at=pd.Timestamp("2025-01-27 06:00", tz="UTC"),
+            source="timestral",
+        )
+
+
+def test_enrich_frame_keeps_its_band_invariant() -> None:
+    """A crossed band must be rejected after enrichment, not silently kept."""
+    core = pd.DataFrame(
+        {
+            "target_week": [pd.Timestamp("2025-02-03").date()],
+            "p10": [3.0],  # above p50: wrong
+            "p50": [1.5],
+            "p90": [2.0],
+        }
+    )
+    enriched = enrich_frame(
+        core,
+        product=FLOUR,
+        variable=PRICE,
+        issued_at=pd.Timestamp("2025-01-27 06:00", tz="UTC"),
+        source="timestral",
+    )
+    with pytest.raises(ValueError, match="p10 <= p50 <= p90"):
+        validate_forecast_frame(enriched, 1)

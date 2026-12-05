@@ -61,9 +61,7 @@ class Slice:
         if self.start < 0:
             raise ValueError(f"{self.name}: start must be >= 0, got {self.start}")
         if self.stop <= self.start:
-            raise ValueError(
-                f"{self.name}: stop must be > start, got {self.start}..{self.stop}"
-            )
+            raise ValueError(f"{self.name}: stop must be > start, got {self.start}..{self.stop}")
 
     @property
     def n_weeks(self) -> int:
@@ -169,9 +167,7 @@ def _build_contexts(
 
             history = store.view(as_of, product)
             forecasts = {
-                variable: clients[variable].forecast(
-                    product, variable, as_of, horizon_weeks
-                )
+                variable: clients[variable].forecast(product, variable, as_of, horizon_weeks)
                 for variable in VARIABLES
             }
             contexts[product].append(
@@ -234,9 +230,7 @@ def run_strategy(
         for week in range(week_stop):
             ctx = by_week.get(week)
             if ctx is not None:
-                plan: Plan = strategy.decide(
-                    dataclasses.replace(ctx, stock_kg=sim.current_stock())
-                )
+                plan: Plan = strategy.decide(dataclasses.replace(ctx, stock_kg=sim.current_stock()))
                 for purchase in plan:
                     if not isinstance(purchase, Purchase):
                         raise TypeError(
@@ -261,16 +255,13 @@ def run_strategy(
                     # price, never the price known when the decision was taken.
                     price = float(prices[purchase.week])
                     sim.register_purchase(purchase.week, purchase.kg, price)
-                    purchases[purchase.week] = (
-                        purchases.get(purchase.week, 0.0) + purchase.kg
-                    )
+                    purchases[purchase.week] = purchases.get(purchase.week, 0.0) + purchase.kg
                     coverage = purchase.week + lag
                     if window.start <= coverage < window.stop:
                         window_cost += purchase.kg * price
                         window_purchased += purchase.kg
                         cost_by_coverage_week[coverage] = (
-                            cost_by_coverage_week.get(coverage, 0.0)
-                            + purchase.kg * price
+                            cost_by_coverage_week.get(coverage, 0.0) + purchase.kg * price
                         )
 
             sim.begin_week(week)
@@ -373,9 +364,7 @@ def run_slice(
     for strategy in strategies:
         # A fresh store cursor per strategy keeps the served-watermark metric
         # meaningful: it accumulates across the whole run, on purpose.
-        report.strategies[strategy.name] = run_strategy(
-            strategy, store, params, window, contexts
-        )
+        report.strategies[strategy.name] = run_strategy(strategy, store, params, window, contexts)
     return report
 
 
@@ -400,9 +389,9 @@ def placebo_distribution(
     for draw in range(draws):
         strategy = PlaceboStrategy(seed=base_seed + draw)
         report = run_strategy(strategy, store, params, window, contexts)
-        result[draw] = report.totals.loc[
-            report.totals["product"] == "all", "cost_per_kg_eur"
-        ].iloc[0]
+        result[draw] = report.totals.loc[report.totals["product"] == "all", "cost_per_kg_eur"].iloc[
+            0
+        ]
     return result
 
 

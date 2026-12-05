@@ -111,6 +111,11 @@ class Settings:
     langfuse_secret_key: str | None
     langfuse_base_url: str
 
+    # Timestral forecast API (team-hosted, no auth). Comma-separated candidate URLs,
+    # tried in order: the first whose /health answers is used.
+    timestral_base_urls: tuple[str, ...]
+    timestral_timeout_s: float
+
     # ClickHouse
     clickhouse_host: str | None
     clickhouse_port: int
@@ -141,6 +146,14 @@ def get_settings() -> Settings:
         langfuse_public_key=_env("LANGFUSE_PUBLIC_KEY"),
         langfuse_secret_key=_env("LANGFUSE_SECRET_KEY"),
         langfuse_base_url=_env("LANGFUSE_BASE_URL", "https://cloud.langfuse.com"),
+        timestral_base_urls=tuple(
+            u.strip()
+            for u in _env(
+                "TIMESTRAL_BASE_URL", "http://localhost:8000,https://timestral.soqabee.fr"
+            ).split(",")
+            if u.strip()
+        ),
+        timestral_timeout_s=float(_env("TIMESTRAL_TIMEOUT_S", "60")),
         clickhouse_host=_env("CLICKHOUSE_HOST"),
         clickhouse_port=int(_env("CLICKHOUSE_PORT", "443")),
         clickhouse_user=_env("CLICKHOUSE_USER", "default"),

@@ -58,9 +58,7 @@ def test_consumption_is_fifo() -> None:
 
 def test_strawberries_keep_nothing_for_next_week() -> None:
     """Four days of shelf life is zero whole weeks: a lot lives one week only."""
-    sim = StockSimulator(
-        "strawberries", capacity_kg=100.0, shelf_life_days=4, lag_weeks=0
-    )
+    sim = StockSimulator("strawberries", capacity_kg=100.0, shelf_life_days=4, lag_weeks=0)
     assert sim.shelf_weeks == 0
 
     sim.register_purchase(week=0, kg=10.0, price_eur=1.0)

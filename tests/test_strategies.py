@@ -84,9 +84,7 @@ def test_context_helpers_read_the_right_offsets() -> None:
 
 
 def test_context_history_lookup_only_returns_known_weeks() -> None:
-    history = pd.DataFrame(
-        {"week_start": [WEEKS[59], WEEKS[58]], "demand_kg": [50.0, 40.0]}
-    )
+    history = pd.DataFrame({"week_start": [WEEKS[59], WEEKS[58]], "demand_kg": [50.0, 40.0]})
     ctx = _ctx(history=history)
     assert ctx.history_for(-1) == pytest.approx(50.0)
     assert ctx.history_for(-2) == pytest.approx(40.0)
@@ -114,9 +112,9 @@ def test_always_early_reaches_one_more_week_ahead() -> None:
     plan = AlwaysEarly(lead_weeks=1).decide(ctx)
     assert plan == [Purchase(week=60, kg=44.0)]
     # And the extra lead is configurable.
-    assert AlwaysEarly(lead_weeks=3).decide(
-        _ctx(week=60, demand={1: 10.0, 4: 99.0})
-    ) == [Purchase(week=60, kg=99.0)]
+    assert AlwaysEarly(lead_weeks=3).decide(_ctx(week=60, demand={1: 10.0, 4: 99.0})) == [
+        Purchase(week=60, kg=99.0)
+    ]
 
 
 def test_pipeline_stays_put_when_the_price_is_flat() -> None:
@@ -161,13 +159,9 @@ def test_pipeline_ignores_the_signal_when_shelf_life_is_short() -> None:
 def test_pipeline_needs_more_than_the_threshold() -> None:
     strategy = PipelineStrategy(rise_threshold=0.08)
     # A 7.5 % rise is under the 8 % bar, so nothing moves.
-    assert strategy.decide(_ctx(price={1: 2.0, 5: 2.15, 9: 2.0})) == [
-        Purchase(week=60, kg=10.0)
-    ]
+    assert strategy.decide(_ctx(price={1: 2.0, 5: 2.15, 9: 2.0})) == [Purchase(week=60, kg=10.0)]
     # A 9 % rise clears it.
-    assert strategy.decide(_ctx(price={1: 2.0, 5: 2.18, 9: 2.0}))[0].kg == pytest.approx(
-        12.5
-    )
+    assert strategy.decide(_ctx(price={1: 2.0, 5: 2.18, 9: 2.0}))[0].kg == pytest.approx(12.5)
 
 
 def test_placebo_keeps_volumes_and_only_moves_the_week() -> None:

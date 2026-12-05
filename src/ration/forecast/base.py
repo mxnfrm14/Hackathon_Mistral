@@ -20,6 +20,14 @@ engine consumes; ``product``, ``variable``, ``issued_at``, ``source`` and
 ``model_size`` travel with the numbers so a frame is self-describing: a scored
 row can be traced back to the model that produced it and to the instant it was
 allowed to know, without a side table that could drift out of sync.
+
+Two shapes are accepted, and the difference is deliberate. ``CORE_COLUMNS`` is
+the minimum the backtest engine needs, and it is what the model clients written
+by the rest of the team return. ``FORECAST_COLUMNS`` adds the five metadata
+columns this module wants in order to attribute a number to a model. A frame is
+never silently upgraded: :func:`validate_forecast_frame` validates whatever is
+there, and :func:`enrich_frame` is the explicit step that adds the metadata, used
+by the adapter that wraps a teammate's client.
 """
 
 from __future__ import annotations
@@ -38,12 +46,30 @@ QUANTILES: tuple[float, ...] = (0.1, 0.5, 0.9)
 
 # Every ``source`` value the module is allowed to emit. A closed set, so a typo
 # in a new client shows up in review instead of splitting a group-by silently.
+# ``timestral_events`` is a distinct value rather than a flag on ``timestral``
+# because the report groups by source: the two variants are two models, and one
+# of them was given the event calendar.
 SOURCES: tuple[str, ...] = (
     "timestral",
+    "timestral_events",
     "persistence",
     "seasonal_naive",
     "spot",
     "stub",
+)
+
+# The minimum a forecast frame must carry for the backtest engine to consume it,
+# and the shape the engine's own clients return.
+CORE_COLUMNS: tuple[str, ...] = ("target_week", "p10", "p50", "p90")
+
+# The metadata columns this module adds so a row names its model and the instant
+# it was allowed to know.
+METADATA_COLUMNS: tuple[str, ...] = (
+    "product",
+    "variable",
+    "issued_at",
+    "source",
+    "model_size",
 )
 
 # Columns of a forecast frame, in order. This is the inter-team contract.
@@ -185,9 +211,7 @@ def visible_rows(
     rows = history.loc[history["product"] == product]
     rows = rows.loc[rows["issued_at"] <= as_of]
     if rows.empty:
-        raise ValueError(
-            f"no history for {product!r} at or before {as_of.isoformat()}"
-        )
+        raise ValueError(f"no history for {product!r} at or before {as_of.isoformat()}")
 
     out = pd.DataFrame(
         {
@@ -312,31 +336,46 @@ def make_forecast_frame(
 def validate_forecast_frame(frame: pd.DataFrame, horizon_weeks: int) -> pd.DataFrame:
     """Check a forecaster honoured the contract, and normalise dtypes.
 
-    Raises instead of repairing: a client that returns the wrong shape, a
-    crossed quantile or a target week that is not in the future has a bug, and
-    silently fixing it here would let the bug reach a report.
+    Two shapes are accepted. A frame carrying only ``CORE_COLUMNS`` is what the
+    engine needs and what the team's own clients return; a frame carrying the
+    full ``FORECAST_COLUMNS`` is what this module produces. What comes back has
+    the columns that went in, in contract order. Metadata is validated when it is
+    present and never invented when it is not -- filling ``source`` with a guess
+    here would let a mislabelled model reach a report.
+
+    Raises instead of repairing: a client that returns the wrong shape, a crossed
+    quantile or a target week already in the past has a bug, and silently fixing
+    it would let the bug reach a report.
     """
-    missing = [c for c in FORECAST_COLUMNS if c not in frame.columns]
-    if missing:
-        raise ValueError(f"forecast frame missing columns {missing}")
+    missing_core = [c for c in CORE_COLUMNS if c not in frame.columns]
+    if missing_core:
+        raise ValueError(f"forecast frame missing columns {missing_core}")
     if len(frame) != horizon_weeks:
         raise ValueError(
             f"forecast frame has {len(frame)} rows, expected {horizon_weeks}"
         )
 
-    out = frame.loc[:, list(FORECAST_COLUMNS)].copy()
-    out["product"] = out["product"].astype(str)
-    out["variable"] = out["variable"].astype(str)
-    out["source"] = out["source"].astype(str)
-    out["model_size"] = out["model_size"].fillna("").astype(str)
-    out["issued_at"] = pd.to_datetime(out["issued_at"], utc=True)
-    out["target_week"] = pd.to_datetime(out["target_week"]).dt.date
+    present = [c for c in FORECAST_COLUMNS if c in frame.columns]
+    out = frame.loc[:, present].copy()
+
     for column in ("p10", "p50", "p90"):
         out[column] = out[column].astype(float)
+    out["target_week"] = pd.to_datetime(out["target_week"]).dt.date
 
-    unknown = sorted(set(out["source"]) - set(SOURCES))
-    if unknown:
-        raise ValueError(f"unknown source {unknown}, expected one of {SOURCES}")
+    if "product" in out:
+        out["product"] = out["product"].astype(str)
+    if "model_size" in out:
+        out["model_size"] = out["model_size"].fillna("").astype(str)
+    if "variable" in out:
+        out["variable"] = out["variable"].astype(str)
+    if "issued_at" in out:
+        out["issued_at"] = pd.to_datetime(out["issued_at"], utc=True)
+    if "source" in out:
+        out["source"] = out["source"].astype(str)
+        unknown = sorted(set(out["source"]) - set(SOURCES))
+        if unknown:
+            raise ValueError(f"unknown source {unknown}, expected one of {SOURCES}")
+
     if out["target_week"].isna().any():
         raise ValueError("forecast frame has a missing target_week")
     if (out["p10"] > out["p50"]).any() or (out["p50"] > out["p90"]).any():
@@ -350,15 +389,56 @@ def validate_forecast_frame(frame: pd.DataFrame, horizon_weeks: int) -> pd.DataF
     if len(set(targets)) != len(targets):
         raise ValueError("forecast target weeks must be unique")
 
-    # The leakage guard at the frame level: a target at or before the decision
-    # week would mean the client is forecasting the past it already knows. It
-    # must be strictly after, because the horizon starts at h = 1.
-    issued_dates = out["issued_at"].dt.date
-    if (out["target_week"] <= issued_dates).any():
-        raise ValueError(
-            "forecast target weeks must start after the week of issued_at"
-        )
+    # The leakage guard at the frame level. A target week that has already
+    # finished is a fact, not a forecast: the client could have read its actual.
+    # The week containing the decision instant is allowed, because it has not
+    # finished yet -- a client fed by a lagging export legitimately forecasts it,
+    # and the team's Timestral client forecasts from the last week it has seen.
+    if "issued_at" in out:
+        decision_days = out["issued_at"].dt.date
+        week_starts = [
+            day - timedelta(days=day.weekday()) for day in decision_days
+        ]
+        if any(target < start for target, start in zip(targets, week_starts, strict=True)):
+            raise ValueError(
+                "forecast target weeks must not precede the decision week; "
+                "a target in a finished week is an observation, not a forecast"
+            )
     return out.reset_index(drop=True)
+
+
+def enrich_frame(
+    frame: pd.DataFrame,
+    *,
+    product: str,
+    variable: str,
+    issued_at: pd.Timestamp | object,
+    source: str,
+    model_size: str = "",
+) -> pd.DataFrame:
+    """Add the metadata columns to a core frame, keeping its numbers untouched.
+
+    This is the step that turns a teammate's four-column answer into this
+    module's nine-column one. It exists as a named function rather than as a flag
+    on the client because the metadata is *known by the caller*, not by the model:
+    the adapter wrapping someone else's client is the only place that can say
+    "these numbers came from Timestral, issued at this instant".
+
+    Numbers are copied, never recomputed, so the model that produced them stays
+    accountable for them.
+    """
+    check_variable(variable)
+    missing_core = [c for c in CORE_COLUMNS if c not in frame.columns]
+    if missing_core:
+        raise ValueError(f"cannot enrich a frame missing columns {missing_core}")
+
+    out = frame.loc[:, list(CORE_COLUMNS)].copy()
+    out.insert(0, "model_size", str(model_size))
+    out.insert(0, "source", source)
+    out.insert(0, "issued_at", as_utc(issued_at))
+    out.insert(0, "variable", variable)
+    out.insert(0, "product", product)
+    return out.loc[:, list(FORECAST_COLUMNS)]
 
 
 def points_from_frame(frame: pd.DataFrame) -> list[ForecastPoint]:

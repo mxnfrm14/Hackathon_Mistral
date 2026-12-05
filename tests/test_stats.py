@@ -109,9 +109,7 @@ def test_action_table_marks_a_well_timed_early_buy() -> None:
     strategy = {0: 15.0}
     baseline = {0: 10.0}
 
-    table = action_table(
-        strategy, baseline, prices, lag_weeks=1, lookahead_weeks=4
-    )
+    table = action_table(strategy, baseline, prices, lag_weeks=1, lookahead_weeks=4)
     assert len(table) == 1
     row = table.iloc[0]
     assert row["week"] == 0
@@ -123,17 +121,13 @@ def test_action_table_marks_a_well_timed_early_buy() -> None:
 
 def test_action_table_flags_a_badly_timed_early_buy() -> None:
     prices = [3.0, 3.0, 2.0, 2.0, 2.0, 2.0, 2.0]
-    table = action_table(
-        {0: 15.0}, {0: 10.0}, prices, lag_weeks=1, lookahead_weeks=4
-    )
+    table = action_table({0: 15.0}, {0: 10.0}, prices, lag_weeks=1, lookahead_weeks=4)
     assert len(table) == 1
     assert not bool(table.iloc[0]["useful"])
 
 
 def test_action_table_is_empty_without_a_deviation() -> None:
-    table = action_table(
-        {0: 10.0}, {0: 10.0}, [2.0] * 8, lag_weeks=1, lookahead_weeks=4
-    )
+    table = action_table({0: 10.0}, {0: 10.0}, [2.0] * 8, lag_weeks=1, lookahead_weeks=4)
     assert table.empty
 
 

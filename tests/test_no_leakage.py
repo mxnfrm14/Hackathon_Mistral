@@ -56,9 +56,7 @@ def test_every_context_history_stops_at_the_decision(
     store: TruthStore, params: GeneratorParams, market: pd.DataFrame
 ) -> None:
     """The frame a strategy actually receives must not contain the future."""
-    contexts = _build_contexts(
-        store, params, VALIDATION, 8, default_clients(market)
-    )
+    contexts = _build_contexts(store, params, VALIDATION, 8, default_clients(market))
 
     checked = 0
     for product, product_contexts in contexts.items():
@@ -77,9 +75,7 @@ def test_every_context_history_stops_at_the_decision(
 def test_forecast_targets_are_always_after_the_decision(
     store: TruthStore, params: GeneratorParams, market: pd.DataFrame
 ) -> None:
-    contexts = _build_contexts(
-        store, params, VALIDATION, 8, default_clients(market)
-    )
+    contexts = _build_contexts(store, params, VALIDATION, 8, default_clients(market))
     for product_contexts in contexts.values():
         for ctx in product_contexts:
             decision_week = ctx.as_of.date()
@@ -95,9 +91,7 @@ def test_served_watermark_never_exceeds_the_last_decision(
 ) -> None:
     store = TruthStore(market)
     params = GeneratorParams()
-    contexts = _build_contexts(
-        store, params, VALIDATION, 8, default_clients(market)
-    )
+    contexts = _build_contexts(store, params, VALIDATION, 8, default_clients(market))
     newest_decision = max(ctx.as_of for ctx in contexts["flour"])
 
     assert store.served_max_issued_at is not None
@@ -117,9 +111,7 @@ def test_the_watermark_holds_for_every_week_individually(
     for product in store.products:
         weeks = store.weeks(product)
         for week in (VALIDATION.start - 1, VALIDATION.start, 110, VALIDATION.stop - 1):
-            as_of = as_utc(
-                pd.Timestamp(weeks[week], tz="UTC") + pd.Timedelta(hours=6)
-            )
+            as_of = as_utc(pd.Timestamp(weeks[week], tz="UTC") + pd.Timedelta(hours=6))
             scratch = TruthStore(market)
             scratch.set_cursor(as_of)
 
@@ -159,9 +151,7 @@ def test_the_strategy_module_has_no_route_to_the_realised_series() -> None:
     source = inspect.getsource(strategies_module)
     assert "TruthStore" not in source, "a strategy must not reach the store"
     assert "realised" not in source, "a strategy must not read the realised path"
-    assert "TruthStore" not in {
-        name for name in dir(strategies_module) if not name.startswith("_")
-    }
+    assert "TruthStore" not in {name for name in dir(strategies_module) if not name.startswith("_")}
 
 
 def test_no_strategy_mentions_the_truth_store_on_disk() -> None:
