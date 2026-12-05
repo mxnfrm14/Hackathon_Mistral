@@ -9,6 +9,8 @@ anyio==4.16.0
     #   httpx2
 backoff==2.2.1
     # via langfuse
+backports-zstd==1.8.1 ; python_full_version < '3.14'
+    # via clickhouse-connect
 certifi==2026.11.20
     # via
     #   clickhouse-connect
@@ -35,7 +37,7 @@ httpx==0.29.0
     # via langfuse
 httpx2==2.18.0
     # via mistralai
-httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
     # via httpx2
 idna==3.21
     # via
@@ -47,10 +49,20 @@ jsonpath-python==1.1.6
     # via mistralai
 langfuse==5.3.0
     # via hackathon-mistral
+lz4==4.4.5 ; python_full_version < '3.14'
+    # via clickhouse-connect
 mistralai==3.11.0
     # via hackathon-mistral
-numpy==2.5.5
-    # via pandas
+narwhals==2.30.0
+    # via plotly
+numpy==2.4.6 ; python_full_version < '3.12'
+    # via
+    #   hackathon-mistral
+    #   pandas
+numpy==2.5.5 ; python_full_version >= '3.12'
+    # via
+    #   hackathon-mistral
+    #   pandas
 opentelemetry-api==1.45.3
     # via
     #   hackathon-mistral
@@ -82,8 +94,12 @@ opentelemetry-semantic-conventions==0.66b3
     #   mistralai
     #   opentelemetry-sdk
 packaging==26.4
-    # via langfuse
+    # via
+    #   langfuse
+    #   plotly
 pandas==3.1.2
+    # via hackathon-mistral
+plotly==7.2.0
     # via hackathon-mistral
 protobuf==7.36.2
     # via
@@ -112,6 +128,7 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
 typing-extensions==4.16.0
     # via
     #   anyio
+    #   httpx2
     #   langfuse
     #   opentelemetry-api
     #   opentelemetry-exporter-otlp-proto-http

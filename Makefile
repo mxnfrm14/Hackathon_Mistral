@@ -1,20 +1,53 @@
-.PHONY: setup check test lint smoke test-live
+# RATION. The backtest engine targets (synth, test, backtest) run offline on
+# synthetic data. The service targets (check, smoke, test-live) call ClickHouse,
+# Mistral and Langfuse and need a filled-in .env.
+#
+# PYTHON is the interpreter used for the engine targets. Override it if your
+# default `python3` is older than 3.11:
+#     make test PYTHON=/opt/anaconda3/bin/python
+PYTHON ?= python3
+export PYTHONPATH := src
+
+.DEFAULT_GOAL := help
+.PHONY: help setup synth test lint backtest check smoke test-live clean
+
+help:
+	@echo "make setup      install dependencies with uv and create .env from the template"
+	@echo "make synth      generate the synthetic market into data/synth/"
+	@echo "make test       run the test suite (no network, no API keys needed)"
+	@echo "make lint       run ruff"
+	@echo "make backtest   run the validation slice and write reports/backtest.md"
+	@echo "make check      check that ClickHouse, Langfuse and Mistral answer"
+	@echo "make smoke      run one traced agent through all services (synthetic data)"
+	@echo "make test-live  run the live end-to-end test (costs a few tokens)"
+	@echo "make clean      remove generated data, figures and caches"
 
 setup:
 	uv sync
 	@test -f .env || (cp .env.exemple .env && echo "Created .env from .env.exemple: fill in the keys")
 
-check:
-	uv run python -m ration.services
+synth:
+	$(PYTHON) -m ration.synth.generate_market
 
 test:
-	uv run pytest
+	$(PYTHON) -m pytest
 
 lint:
 	uv run ruff check .
+
+backtest:
+	$(PYTHON) -m ration.backtest.report
+
+check:
+	uv run python -m ration.services
 
 smoke:
 	uv run python -m ration.smoke
 
 test-live:
 	RUN_INTEGRATION=1 uv run pytest -v tests/test_smoke_integration.py
+
+clean:
+	rm -rf data/synth reports/figures
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +
+	rm -rf .pytest_cache
