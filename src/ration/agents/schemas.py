@@ -10,7 +10,9 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ration.agents.series import KINDS, validate_request
 
 
 class AgentName(StrEnum):
@@ -121,3 +123,31 @@ class ChallengeReport(_Strict):
     strongest_alternative: Decision | None = None
     questions_for_human: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
+
+
+# --- Round 1: forecast plans -------------------------------------------------------------
+
+
+class MetricChoice(_Strict):
+    name: str
+    why: str
+
+
+class ForecastRequest(_Strict):
+    kind: Literal[KINDS]  # type: ignore[valid-type]
+    target: str
+    reason: str = Field(description="Why Timestral must forecast this, tied to a measured number")
+
+    @model_validator(mode="after")
+    def _buildable(self) -> ForecastRequest:
+        validate_request(self.kind, self.target)
+        return self
+
+
+class ForecastPlan(_Strict):
+    agent: str
+    requests: list[ForecastRequest] = Field(min_length=1, max_length=6)
+    metrics_chosen: list[MetricChoice] = Field(min_length=1)
+    observations: list[str] = Field(default_factory=list)
+    key_numbers: list[KeyNumber] = Field(default_factory=list)
+    events_considered: list[str] = Field(default_factory=list)

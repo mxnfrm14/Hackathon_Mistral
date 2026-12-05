@@ -264,5 +264,5 @@ def resolve_articles(target: str) -> tuple[str, ...]:
         return (target,)
     raise KeyError(
         f"unknown target {target!r}; valid groups: {sorted(ARTICLE_GROUPS)}; "
-        f"or one of the {len(RECIPES)} mapped article names"
+        f"or one of the mapped articles: {sorted(RECIPES)}"
     )
