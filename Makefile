@@ -13,7 +13,7 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth forecast test lint backtest check smoke test-live clean
+.PHONY: help setup synth forecast test lint backtest check smoke test-live ingest-sales clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
@@ -25,6 +25,7 @@ help:
 	@echo "make check      check that ClickHouse, Langfuse and Mistral answer"
 	@echo "make smoke      run one traced agent through all services (synthetic data)"
 	@echo "make test-live  run the live end-to-end test (costs a few tokens)"
+	@echo "make ingest-sales  load the real Kaggle bakery sales into ClickHouse"
 	@echo "make clean      remove generated data, figures and caches"
 
 setup:
@@ -54,6 +55,9 @@ smoke:
 
 test-live:
 	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py
+
+ingest-sales:
+	$(RUN) python -m ration.ingest.bakery_sales
 
 clean:
 	rm -rf data/synth reports/figures

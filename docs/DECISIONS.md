@@ -409,3 +409,22 @@ All fixture data is synthetic and labelled so.
 Erwan's request (2026-12-05), replacing the French, projector-sized first version.
 Error details hidden (`--client.showErrorDetails=none`); any exception shows a clean
 message.
+
+---
+
+## 2026-12-05 — Real sales data in ClickHouse
+
+**Decided.** Sales come from Kaggle "French Bakery Daily Sales"
+(`matthieugimbert/french-bakery-daily-sales`, one row per ticket line, 2021-01-02 → 2022-09-30,
+234,005 rows, 149 articles). Loaded by `make ingest-sales` (`src/ration/ingest/bakery_sales.py`,
+schema `sql/001_sales.sql`). Public download through `kagglehub`, no credentials needed.
+
+- `sales_tickets`: raw ticket lines. Times are read as Europe/Paris (the dataset gives no
+  timezone) and stored in UTC. `issued_at = sold_at`. Negative quantities (refunds, 1,295 rows)
+  and odd articles (`.`, `ARTICLE 295`) are kept as in the source; filtering happens downstream.
+- `sales_daily` (view): totals per day and article, `issued_at` = local midnight ending the day,
+  since a daily total is only final at closing.
+- The load is a full reload (truncate + insert) and checks the stored row count.
+- **Watch out for events:** event products are sparse. `GALETTE 8 PERS` sold 2 units (Jan 2021)
+  and none in Jan 2022; `BUCHE 4/6/8PERS` sold 21 units, Dec 2021 only. Event effects will have
+  to be read from core products (baguette, viennoiserie) as much as from event items.

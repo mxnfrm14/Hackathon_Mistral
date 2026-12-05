@@ -24,6 +24,8 @@ certifi==2026.11.20
     #   clickhouse-connect
     #   httpcore
     #   httpx
+    #   kagglehub
+    #   kagglesdk
     #   requests
 charset-normalizer==3.5.3
     # via requests
@@ -33,6 +35,8 @@ click==8.5.1
     #   uvicorn
 clickhouse-connect==1.14.0
     # via hackathon-mistral
+colorama==0.4.6 ; sys_platform == 'win32'
+    # via tqdm
 eval-type-backport==0.4.0
     # via mistralai
 googleapis-common-protos==1.76.0
@@ -72,6 +76,10 @@ jsonschema==4.26.0
     # via altair
 jsonschema-specifications==2025.9.1
     # via jsonschema
+kagglehub==1.0.3
+    # via hackathon-mistral
+kagglesdk==0.1.39
+    # via kagglehub
 langfuse==5.3.0
     # via hackathon-mistral
 lz4==4.4.5 ; python_full_version < '3.14'
@@ -129,6 +137,7 @@ opentelemetry-semantic-conventions==0.66b3
 packaging==26.4
     # via
     #   altair
+    #   kagglehub
     #   langfuse
     #   plotly
     #   streamlit
@@ -143,6 +152,7 @@ plotly==7.2.0
 protobuf==7.36.2
     # via
     #   googleapis-common-protos
+    #   kagglesdk
     #   opentelemetry-proto
     #   streamlit
 pyarrow==26.0.1
@@ -164,12 +174,16 @@ python-dotenv==1.2.4
     # via hackathon-mistral
 python-multipart==0.0.34
     # via streamlit
+pyyaml==6.0.4
+    # via kagglehub
 referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
 requests==2.34.2
     # via
+    #   kagglehub
+    #   kagglesdk
     #   opentelemetry-exporter-http-transport
     #   opentelemetry-exporter-otlp-proto-http
     #   streamlit
@@ -181,6 +195,8 @@ starlette==1.10.0
     # via streamlit
 streamlit==1.68.0
     # via hackathon-mistral
+tqdm==4.70.1
+    # via kagglehub
 truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
     #   httpcore2
