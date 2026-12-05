@@ -534,3 +534,21 @@ recipes (URLs in `SOURCES`), not this bakery's recipes; stock, capacity and rost
 - Fictional: 4 bakers (35-39 h/week, summer leave weeks), max 6 h overtime per baker-week,
   temp staff 16 EUR/h; initial stock flour 700 kg, butter 80, eggs 40, sugar 120, milk 50;
   capacities 1500/200/120/300/150 kg.
+
+## Price lines used by `BakeryData` (`src/ration/agents/data.py`)
+
+Chosen after inspecting the live tables. Text columns that hold hex are latin-1 bytes (decoded).
+Price `issued_at` = observation date + 7 days; weekly series carry the last known price forward.
+
+- **Butter** (`butter_pricing`): seller Grossistes, market "MIN de Rungis : beurre, fromage
+  (mensuel)", unit "BEURRE pasteurisé", already EUR/kg (about 5.3 in 2026-10). The sibling line
+  "... plaquette 250g" is ~10 % higher, so it is also a per-kg price, not per 250 g: no x4.
+- **Eggs** (`egg_pricing`): seller Grossistes, market "MIN de Rungis : Suf" (the oe ligature is
+  lost in the source), unit "euro HT les 100 pièces"; EUR/kg = price / 100 / 0.06 (60 g/egg).
+- **Milk** (`milk_pricing`): name "LAIT UHT demi écrémé brique", unit "euro TTC le litre"
+  (retail price incl. VAT; the HT lines stopped in 2018-2020), litre taken as kg.
+- **Sugar** (`sugar_pricing`): monthly average EUR/ton / 1000; the header row stored as data is
+  skipped; the month is observed at its end.
+- **Flour** (`flour_indice`): price INDEX (unit "index", not EUR/kg), observed at month end;
+  the series ends 2025-01, so it is stale (> 13 weeks) for any 2026 decision.
+- Stock: table `stock_levels`; falls back to `bakery.INITIAL_STOCK_KG`, labelled fictional.
