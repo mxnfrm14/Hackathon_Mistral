@@ -12,3 +12,4 @@
 - Cost per LLM call is computed from `MISTRAL_PRICE_INPUT_PER_MTOK` / `MISTRAL_PRICE_OUTPUT_PER_MTOK`
   (EUR per million tokens). Prices are not hard-coded because the model is not final.
 - Mistral SDK v3 imports from `mistralai.client` (`from mistralai import Mistral` no longer works).
+- ClickHouse uses HTTPS on port 443, not 8443: the venue network blocks 8443 and 9440.

@@ -78,7 +78,7 @@ def get_settings() -> Settings:
         langfuse_secret_key=_env("LANGFUSE_SECRET_KEY"),
         langfuse_base_url=_env("LANGFUSE_BASE_URL", "https://cloud.langfuse.com"),
         clickhouse_host=_env("CLICKHOUSE_HOST"),
-        clickhouse_port=int(_env("CLICKHOUSE_PORT", "8443")),
+        clickhouse_port=int(_env("CLICKHOUSE_PORT", "443")),
         clickhouse_user=_env("CLICKHOUSE_USER", "default"),
         clickhouse_password=_env("CLICKHOUSE_PASSWORD", ""),
         clickhouse_database=_env("CLICKHOUSE_DATABASE", "ration"),
