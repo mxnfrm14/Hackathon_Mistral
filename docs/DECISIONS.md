@@ -468,8 +468,15 @@ exception to "sales are real, not synthetic" for this table only. Design:
   articles (`.`, `ARTICLE 295`) and refund-only days dropped.
 - `origin = simulated`, `source = simulated:analog-replay` (2022-10-01 → 2026-12-04): each day
   replays a real day with the same weekday, nearest in the year, with lognormal noise
-  (σ 0.10 per day, 0.05 per article). Fixed-date days (24/25/31 Dec, 1 Jan, fixed public
-  holidays) replay the same date instead, so the Christmas Eve rush is kept.
+  (σ 0.10 per day, 0.05 per article). 20–31 Dec, 1 Jan and the fixed public holidays replay
+  the same date instead (Christmas and New Year's Eve weeks kept). Easter-tied days (holy week,
+  Easter Monday, Ascension, Whitsun) replay the same offset from a real Easter. Ordinary days
+  never replay either kind.
+- 2022 inflation is not applied on top: real prices through Sep 2022 already include it.
+- Known quirks: the real shop changed its Wednesday closing in 2022, so simulated Wednesdays
+  open or close depending on the replayed year; the crêpes window (30 Jan–4 Feb) is wider than
+  `EVENT_WINDOWS["chandeleur"]`; real 2021–2022 days also get simulated event rows, so split
+  by `origin` when you need real-only figures.
 - Prices: latest real price × assumed inflation (2023 +8 %, 2024 +3 %, 2025 +2 %, 2026 +1.5 %).
   Assumptions, not measured: replace with an INSEE index if the team gets one.
 - Day before Easter Monday / Ascension / Whit Monday: ×1.24 (ddop holiday-eve uplift).
