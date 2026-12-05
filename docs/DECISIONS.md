@@ -31,3 +31,19 @@
 - Missing weeks are sent as `null`. p10/p50/p90 are read from the 21 served quantile levels.
 - `TimestralForecastClient` implements the same `ForecastClient` contract as the baselines and
   only sends rows with `issued_at <= decision instant` (tested on the payload itself).
+- 2026-12-05: the Timestral API (on the dev-timestral VM) was extended: a 2D input now returns
+  one forecast per series, `known_covariates` (C, T + h) is accepted, and bad shapes give 422
+  instead of 500. Backup on the VM: /opt/timestral/app.py.bak-20261205. It stays on 0.0.0.0:8000.
+
+## 2026-12-05 — Event calendar (`src/ration/events.py`)
+
+- Built from the brainstorm's [Proposé] calendar, limited to dates computable in advance:
+  galette season (1–31 Jan), Chandeleur (2 Feb), Easter (holy week up to Easter Sunday),
+  Mother's Day (the week before it; moved to June when on Pentecost), Christmas (18–25 Dec),
+  New Year's Eve (26–31 Dec), and the count of French public holidays per week.
+- Left out: school holidays and the August closure (need external data or merchant input).
+- A week is flagged when the event window overlaps its 7 days. Windows are judgement calls,
+  edit `EVENT_WINDOWS` to change them.
+- These flags are sent to Timestral as `known_covariates` over history + horizon. Not leakage:
+  the calendar is known at any decision instant. `TimestralForecastClient` is named
+  "timestral_events" with the calendar and "timestral" without, so the backtest can compare.

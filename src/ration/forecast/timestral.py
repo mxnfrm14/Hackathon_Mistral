@@ -7,20 +7,21 @@ https://timestral.soqabee.fr.
 API contract, read from the server's /openapi.json and checked by hand on 2026-12-05:
 
     GET  /health   -> {"status": "ok", "model": "mistralai/Timestral-209M"}
-    POST /forecast {"values": [float | null, ...], "prediction_length": int}   (T >= 2)
+    POST /forecast {"values": [float | null, ...] or [[...], ...],          (T >= 2)
+                    "prediction_length": int,
+                    "known_covariates": [[float] * (T + h)] * C}         (optional)
                 -> {"quantile_levels": [0.01, 0.05, ..., 0.99],          (21 levels)
-                    "median":    [[h values]],                             one row per series
-                    "quantiles": [[[21 values] x h]]}
+                    "median":    [[h values]] * B,                         one row per series
+                    "quantiles": [[[21 values] * h]] * B}
 
-`null` marks a missing week. Server-side facts (read from /opt/timestral/app.py on the
-API VM, 2026-12-05; `timestral` 1.0.0):
+`null` marks a missing week. A 2D `values` (B, T) is a batch of independent series of equal
+length; the same `known_covariates` apply to every series. Bad shapes return 422.
+Server: `timestral` 1.0.0 behind /opt/timestral/app.py on the API VM (extended 2026-12-05 to
+return the whole batch and accept known covariates). `clip_nonnegative=True` by default:
+forecasts of a non-negative history are clipped at 0.
 
-- a 2D `values` (B, T) is a BATCH of independent series, but the API returns only the
-  first one (`out.quantiles[0]`): so we send one series per call;
-- ragged 2D rows raise an uncaught ValueError (HTTP 500);
-- the library supports `known_covariates` (B, C, T + h) and `past_covariates` (B, C, T),
-  e.g. holiday flags, but the API does not expose them yet;
-- `clip_nonnegative=True` by default: forecasts of a non-negative history are clipped at 0.
+Known covariates are the event calendar (`ration.events`): fully known in advance, so they
+cover the forecast weeks without leakage.
 
 Anti-leakage: only rows with `issued_at <= decision instant` are sent, through the same
 `visible_rows` filter as the baselines.
@@ -36,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 from ration.config import get_settings
+from ration.events import EVENT_NAMES, weekly_event_features
 from ration.forecast.base import (
     WEEK,
     as_utc,
@@ -100,17 +102,33 @@ def health(http: httpx.Client | None = None) -> dict:
 
 
 def forecast_series(
-    values: list[float | None], prediction_length: int, http: httpx.Client | None = None
+    values: list[float | None],
+    prediction_length: int,
+    known_covariates: list[list[float]] | None = None,
+    http: httpx.Client | None = None,
 ) -> TimestralResult:
-    """Forecast one series. `None` marks a missing point. Needs at least 2 points."""
+    """Forecast one series. `None` marks a missing point. Needs at least 2 points.
+
+    `known_covariates`: one row per covariate, each `len(values) + prediction_length` long.
+    """
     if len(values) < 2:
         raise ValueError(f"Timestral needs at least 2 points, got {len(values)}")
     check_horizon(prediction_length)
-    payload = {"values": values, "prediction_length": prediction_length}
+    payload: dict = {"values": values, "prediction_length": prediction_length}
+    if known_covariates is not None:
+        expected = len(values) + prediction_length
+        bad = [len(row) for row in known_covariates if len(row) != expected]
+        if bad:
+            raise ValueError(f"each covariate row needs {expected} values, got {bad}")
+        payload["known_covariates"] = known_covariates
     with span(
         "timestral.forecast",
         as_type="tool",
-        input={"n_points": len(values), "prediction_length": prediction_length},
+        input={
+            "n_points": len(values),
+            "prediction_length": prediction_length,
+            "n_covariates": len(known_covariates or []),
+        },
         metadata={"model_size": MODEL_SIZE},
     ) as obs:
         response = (http or get_http()).post("/forecast", json=payload)
@@ -140,14 +158,31 @@ def weekly_values(rows: pd.DataFrame) -> list[float | None]:
     return [None if np.isnan(v) else float(v) for v in series.to_numpy()]
 
 
+def event_covariates(first_week: object, n_history: int, horizon_weeks: int) -> list[list[float]]:
+    """Event calendar rows (C, T + h) for the weeks starting at `first_week`."""
+    start = pd.Timestamp(first_week)
+    weeks = [(start + WEEK * i).date() for i in range(n_history + horizon_weeks)]
+    features = weekly_event_features(weeks)
+    return [features[name].tolist() for name in EVENT_NAMES]
+
+
 @dataclass
 class TimestralForecastClient:
-    """`ForecastClient` backed by the Timestral API. Same contract as the baselines."""
+    """`ForecastClient` backed by the Timestral API. Same contract as the baselines.
+
+    With `use_events=True` (default) the event calendar is sent as known covariates, and
+    the client is named "timestral_events" so backtests can compare both variants.
+    """
 
     history: pd.DataFrame
-    name: str = "timestral"
+    use_events: bool = True
+    name: str = ""
     model_size: str = MODEL_SIZE
     http: httpx.Client | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            self.name = "timestral_events" if self.use_events else "timestral"
 
     def forecast(
         self,
@@ -161,7 +196,13 @@ class TimestralForecastClient:
         as_of = as_utc(issued_at)
         rows = visible_rows(self.history, product, variable, as_of)
 
-        result = forecast_series(weekly_values(rows), horizon_weeks, http=self.http)
+        values = weekly_values(rows)
+        covariates = (
+            event_covariates(rows["week_start"].iloc[0], len(values), horizon_weeks)
+            if self.use_events
+            else None
+        )
+        result = forecast_series(values, horizon_weeks, covariates, http=self.http)
         frame = pd.DataFrame(
             {
                 "target_week": target_weeks(rows["week_start"].iloc[-1], horizon_weeks),

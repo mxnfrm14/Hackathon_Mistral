@@ -10,6 +10,7 @@ import httpx
 import pandas as pd
 import pytest
 
+from ration.events import EVENT_NAMES
 from ration.forecast.base import validate_forecast_frame
 from ration.forecast.timestral import (
     TimestralError,
@@ -57,7 +58,7 @@ def history(weeks: list[str], values: list[float], product: str = "flour") -> pd
 def test_only_rows_issued_before_decision_are_sent():
     sent: list[dict] = []
     hist = history(["2025-01-06", "2025-01-13", "2025-01-20", "2025-01-27"], [10, 20, 30, 999])
-    client = TimestralForecastClient(hist, http=fake_api(sent))
+    client = TimestralForecastClient(hist, use_events=False, http=fake_api(sent))
 
     client.forecast("flour", "demand_kg", pd.Timestamp("2025-01-20 06:00", tz="UTC"), 2)
 
@@ -92,6 +93,41 @@ def test_api_error_is_raised_with_status():
 def test_too_short_series_is_rejected_before_calling():
     with pytest.raises(ValueError, match="at least 2"):
         forecast_series([1.0], 2, http=fake_api([]))
+
+
+def test_event_covariates_cover_history_and_horizon():
+    sent: list[dict] = []
+    hist = history(["2024-12-09", "2024-12-16", "2024-12-23", "2024-12-30"], [10, 20, 30, 40])
+    client = TimestralForecastClient(hist, http=fake_api(sent))
+    assert client.name == "timestral_events"
+
+    client.forecast("flour", "demand_kg", pd.Timestamp("2025-01-01", tz="UTC"), 3)
+
+    cov = sent[0]["known_covariates"]
+    assert len(cov) == len(EVENT_NAMES)
+    assert all(len(row) == 4 + 3 for row in cov)  # T history weeks + h forecast weeks
+    galette = cov[EVENT_NAMES.index("galette_season")]
+    christmas = cov[EVENT_NAMES.index("christmas")]
+    # weeks: 9 Dec, 16 Dec, 23 Dec, 30 Dec | 6 Jan, 13 Jan, 20 Jan
+    assert christmas == [0, 1, 1, 0, 0, 0, 0]
+    assert galette == [0, 0, 0, 1, 1, 1, 1]
+
+
+def test_covariate_length_is_checked_before_calling():
+    with pytest.raises(ValueError, match="needs 5 values"):
+        forecast_series([1.0, 2.0, 3.0], 2, [[0, 1]], http=fake_api([]))
+
+
+@pytest.mark.skipif(os.environ.get("RUN_INTEGRATION") != "1", reason="set RUN_INTEGRATION=1")
+def test_live_api_with_event_covariates():
+    hist = history([f"2024-{m:02d}-{d:02d}" for m, d in [(10, 7), (10, 14), (10, 21), (10, 28),
+                    (11, 4), (11, 11), (11, 18), (11, 25), (12, 2)]],
+                   [300, 310, 305, 320, 330, 325, 340, 350, 345])  # fmt: skip
+    frame = TimestralForecastClient(hist).forecast(
+        "flour", "demand_kg", pd.Timestamp("2024-12-03", tz="UTC"), 8
+    )
+    assert len(frame) == 8
+    assert (frame["p10"] <= frame["p50"]).all() and (frame["p50"] <= frame["p90"]).all()
 
 
 @pytest.mark.skipif(os.environ.get("RUN_INTEGRATION") != "1", reason="set RUN_INTEGRATION=1")
