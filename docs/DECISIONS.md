@@ -488,3 +488,26 @@ exception to "sales are real, not synthetic" for this table only. Design:
 - A closed day is one `__CLOSED__` row with `is_open = 0`. `issued_at` = Paris midnight
   ending the day.
 - Favorita and Bread Basket are not used by the generator (not French, not daily per article).
+
+## 2026-12-05 — Round-1 agents choose what Timestral forecasts
+
+**Decided** (user). Design: `docs/superpowers/specs/2026-12-05-forecast-round-agents-design.md`.
+
+- Approach A: each agent explores with tools and returns forecast *requests* (series + reason);
+  the pipeline dedupes, rebuilds every series from ClickHouse with `issued_at <= T`, calls
+  Timestral and stores the forecasts. The LLM never puts numbers into Timestral.
+- `agents/` is merged into `src/ration/agents/` (one package, one uv project).
+- Tools = the metrics of `docs/METHODOLOGY.md` (price episode §3, carrying cost and saving at
+  quantiles §11.4) plus four bakery tools: recipes → ingredient needs (generic sourced values,
+  labelled assumptions), bake (fournil) hours, days of cover vs shelf life, event uplift.
+  MAE/pinball/coverage and €/kg, fill rate, waste rate stay evaluation metrics, not round-1 tools.
+- Six round-1 agents: Yield+Finance, Market, Quality, Storage, Staffing, and a dedicated
+  **Events** agent (closes the brainstorm's open question on an Events agent).
+- `sales_app_daily` is the only sales source.
+- Round 2 (forecast analysis by other agents) comes later and reads the stored forecasts.
+- Builder's calls, not discussed: price `issued_at` = observation date + 7 days, monthly prices
+  carried weekly; Rungis wholesale lines in €/kg (eggs at 60 g, milk 1 L ≈ 1 kg); series whose
+  last point is > 13 weeks old are skipped (flour price index ends 2025-01, so no flour price
+  forecast); event uplift reports the simulated share; agents run in parallel without seeing
+  each other; default decision instant Monday 2026-12-07 06:00 UTC.
+- Google Trends left out for now.

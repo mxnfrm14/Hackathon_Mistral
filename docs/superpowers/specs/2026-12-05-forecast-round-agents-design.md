@@ -1,6 +1,6 @@
 # Round 1 agents: choose what Timestral forecasts — design
 
-Date: 2026-12-05. Status: draft, awaiting approval.
+Date: 2026-12-05. Status: approved by the user.
 
 ## Intent
 
