@@ -1,13 +1,13 @@
-"""LLM client interface and the Mistral adapter."""
+"""LLM client interface and the Mistral adapter used by the agent runner."""
 
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-DEFAULT_MODEL = "mistral-large-latest"  # TODO(starter-kit): pin the exact Mistral Large 4 id
+from ration.config import get_settings
+from ration.llm import get_mistral, text
 
 
 @dataclass
@@ -47,19 +47,12 @@ class LLMClient(Protocol):
 
 
 class MistralLLM:
-    """Thin adapter over the ``mistralai`` v3 SDK."""
+    """Thin adapter over the Mistral SDK (client from `ration.llm.get_mistral`)."""
 
     def __init__(
-        self,
-        model: str | None = None,
-        api_key: str | None = None,
-        temperature: float = 0.2,
-        timeout_ms: int = 60_000,
+        self, model: str | None = None, temperature: float = 0.2, timeout_ms: int = 60_000
     ):
-        from mistralai.client import Mistral
-
-        self.model = model or os.environ.get("MISTRAL_MODEL", DEFAULT_MODEL)
-        self._client = Mistral(api_key=api_key or os.environ["MISTRAL_API_KEY"])
+        self.model = model or get_settings().mistral_model
         self.temperature = temperature
         self.timeout_ms = timeout_ms
 
@@ -77,7 +70,7 @@ class MistralLLM:
             kwargs["tool_choice"] = "auto"
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        res = self._client.chat.complete(**kwargs)
+        res = get_mistral().chat.complete(**kwargs)
         msg = res.choices[0].message
         calls = []
         for tc in msg.tool_calls or []:
@@ -90,11 +83,6 @@ class MistralLLM:
             calls.append(
                 ToolCallRequest(id=tc.id or tc.function.name, name=tc.function.name, arguments=args)
             )
-        content = (
-            msg.content
-            if isinstance(msg.content, str) or msg.content is None
-            else "".join(getattr(c, "text", "") for c in msg.content)
-        )
         usage = {}
         if res.usage:
             usage = {
@@ -103,5 +91,5 @@ class MistralLLM:
                 "total": res.usage.total_tokens or 0,
             }
         return LLMReply(
-            content=content, tool_calls=calls, usage=usage, model=res.model or self.model
+            content=text(res), tool_calls=calls, usage=usage, model=res.model or self.model
         )

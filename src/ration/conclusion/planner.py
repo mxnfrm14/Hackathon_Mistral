@@ -1,7 +1,7 @@
-"""The planner (conclusion): weighs the five briefs, answers the contrarian once."""
+"""Round 2, not wired. The planner: weighs the five briefs, answers the contrarian once."""
 
-from ..agents.shared.runner import AgentSpec
-from ..agents.shared.schemas import Conclusion
+from ..agents.runner import AgentSpec
+from ..agents.schemas import Conclusion
 
 SYSTEM_PROMPT = """You are the Planner of RATION, the purchasing copilot of a French food
 retailer who buys at Rungis and Metro. You receive five AgentBriefs (yield = finance and return,

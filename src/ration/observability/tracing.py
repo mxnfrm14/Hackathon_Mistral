@@ -1,5 +1,7 @@
 """Langfuse helpers: one client per process, one trace per agent run.
 
+Tracing is a silent no-op when the Langfuse keys are absent.
+
 Usage:
     from ration.observability.tracing import agent_trace, observe, flush
 
@@ -23,12 +25,20 @@ from ration.config import get_settings
 __all__ = [
     "agent_trace",
     "current_trace_id",
+    "enabled",
     "flush",
     "get_langfuse",
     "observe",
+    "score_current_trace",
     "span",
     "trace_url",
 ]
+
+
+def enabled() -> bool:
+    """True when both Langfuse keys are set. Otherwise tracing helpers are silent no-ops."""
+    s = get_settings()
+    return bool(s.langfuse_public_key and s.langfuse_secret_key)
 
 
 @lru_cache(maxsize=1)
@@ -45,11 +55,15 @@ def get_langfuse() -> Langfuse:
 
 def current_trace_id() -> str | None:
     """Id of the active trace, or None when called outside any trace."""
+    if not enabled():
+        return None
     return get_langfuse().get_current_trace_id()
 
 
 def trace_url(trace_id: str | None = None) -> str | None:
     """Shareable Langfuse URL for a trace (the active one by default)."""
+    if not enabled():
+        return None
     return get_langfuse().get_trace_url(trace_id=trace_id)
 
 
@@ -67,6 +81,9 @@ def agent_trace(
     `session_id` groups the traces of one pipeline run (4-5 agents + planner).
     Call `.update(output=...)` on the yielded observation to record the result.
     """
+    if not enabled():
+        yield None
+        return
     lf = get_langfuse()
     with (
         lf.start_as_current_observation(
@@ -89,7 +106,7 @@ def span(name: str, *, as_type: str = "span", **kwargs: Any) -> Iterator[Any]:
     Outside a trace it yields None and records nothing, so helpers can call it freely
     without creating orphan traces.
     """
-    if not otel_trace.get_current_span().get_span_context().is_valid:
+    if not enabled() or not otel_trace.get_current_span().get_span_context().is_valid:
         yield None
         return
     with get_langfuse().start_as_current_observation(as_type=as_type, name=name, **kwargs) as obs:
@@ -98,4 +115,11 @@ def span(name: str, *, as_type: str = "span", **kwargs: Any) -> Iterator[Any]:
 
 def flush() -> None:
     """Send buffered events. Call at the end of every short-lived script."""
-    get_langfuse().flush()
+    if enabled():
+        get_langfuse().flush()
+
+
+def score_current_trace(name: str, value: float | str, comment: str | None = None) -> None:
+    """Attach a score to the active trace (no-op when tracing is disabled)."""
+    if enabled():
+        get_langfuse().score_current_trace(name=name, value=value, comment=comment)

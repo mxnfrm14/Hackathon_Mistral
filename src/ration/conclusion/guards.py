@@ -1,4 +1,4 @@
-"""Deterministic guards applied to the planner's conclusion, outside the LLM.
+"""Round 2, not wired. Deterministic guards applied to the planner's conclusion, outside the LLM.
 
 These are the decision-level rules of spec 7.1/7.2. The full validator suite of spec 8
 (shelf_life_gate, storage_cap, size_cap, price_sanity, numeric_grounding...) is a
@@ -6,7 +6,7 @@ separate step (TODO(validators))."""
 
 from __future__ import annotations
 
-from ..agents.shared.schemas import (
+from ..agents.schemas import (
     AUDITORS,
     AgentBrief,
     ChallengeReport,

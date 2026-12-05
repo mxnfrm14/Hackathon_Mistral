@@ -9,21 +9,56 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from ...llm import LLMClient
-from ...observability import tracing
-from .data import DataProvider
-from .tools import TOOLS, call_tool
+from ration.agents.llm_client import LLMClient
+from ration.config import get_settings
+from ration.llm import compute_cost
+from ration.observability.tracing import (
+    agent_trace,
+    current_trace_id,
+    score_current_trace,
+    span,
+)
 
 MAX_ITERATIONS = 8
 
 
 class AgentError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict
+    fn: Callable[..., dict]  # called as fn(ctx, **arguments)
+
+    def schema(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+def call_tool(registry: dict[str, Tool], ctx: Any, name: str, args: dict[str, Any]) -> dict:
+    """Run a tool; unknown names and bad arguments come back as {"error": ...} for the model."""
+    tool = registry.get(name)
+    if tool is None:
+        return {"error": f"unknown tool '{name}'. Available tools: {sorted(registry)}"}
+    try:
+        return tool.fn(ctx, **(args or {}))
+    except (ValueError, KeyError, TypeError) as exc:
+        return {"error": str(exc)}
 
 
 @dataclass(frozen=True)
@@ -42,8 +77,9 @@ class AgentRun:
     tool_log: list[dict] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
     iterations: int = 0
-    trace_id: str = ""
+    trace_id: str | None = None
     ungrounded_numbers: list[float] = field(default_factory=list)
+    cost_usd: float | None = None
 
 
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -99,11 +135,15 @@ def run_agent(
     spec: AgentSpec,
     task: str,
     llm: LLMClient,
-    dp: DataProvider,
+    registry: dict[str, Tool],
+    ctx: Any,
+    *,
+    session_id: str,
     forced_fields: dict[str, Any] | None = None,
     max_iterations: int = MAX_ITERATIONS,
 ) -> AgentRun:
     forced_fields = forced_fields or {}
+    settings = get_settings()
     schema_hint = json.dumps(spec.output_model.model_json_schema())
     messages: list[dict] = [
         {
@@ -114,25 +154,35 @@ def run_agent(
         },
         {"role": "user", "content": task},
     ]
-    tools = [TOOLS[t].schema() for t in spec.tools]
+    tools = [registry[t].schema() for t in spec.tools]
     usage = {"input": 0, "output": 0, "total": 0}
     tool_log: list[dict] = []
+    costs: list[float] = []
 
-    with tracing.observe(
-        f"ration.{spec.name}",
-        as_type="agent",
-        input={"task": task},
-        metadata={"agent": spec.name, "synthetic": dp.is_synthetic},
+    with agent_trace(
+        f"ration.{spec.name}", session_id=session_id, input={"task": task}
     ) as agent_obs:
+
+        def update_root(**kw: Any) -> None:
+            if agent_obs is not None:
+                agent_obs.update(**kw)
+
         for it in range(1, max_iterations + 1):
-            with tracing.observe(
-                f"{spec.name}.llm", as_type="generation", model=llm.model, input=messages[-1]
+            with span(
+                f"{spec.name}.llm", as_type="generation", model=llm.model, input=messages
             ) as gen:
                 reply = llm.complete(messages, tools=tools or None)
-                gen.update(
-                    output=reply.content or [tc.name for tc in reply.tool_calls],
-                    usage_details=reply.usage or None,
+                cost = compute_cost(
+                    reply.usage.get("input", 0), reply.usage.get("output", 0), settings, llm.model
                 )
+                if cost is not None:
+                    costs.append(cost["total"])
+                if gen is not None:
+                    gen.update(
+                        output=reply.content or [tc.name for tc in reply.tool_calls],
+                        usage_details=reply.usage or None,
+                        cost_details=cost,
+                    )
             for k, v in reply.usage.items():
                 usage[k] = usage.get(k, 0) + v
             messages.append(reply.as_message())
@@ -141,14 +191,16 @@ def run_agent(
                 for tc in reply.tool_calls:
                     if tc.name not in spec.tools:
                         result = {
-                            "error": f"tool '{tc.name}' is not available to the {spec.name} agent"
+                            "error": f"tool '{tc.name}' is not available to the {spec.name} agent."
+                            f" Available tools: {list(spec.tools)}"
                         }
                     else:
-                        with tracing.observe(
+                        with span(
                             f"{spec.name}.{tc.name}", as_type="tool", input=tc.arguments
                         ) as tool_obs:
-                            result = call_tool(dp, tc.name, tc.arguments)
-                            tool_obs.update(output=result)
+                            result = call_tool(registry, ctx, tc.name, tc.arguments)
+                            if tool_obs is not None:
+                                tool_obs.update(output=result)
                     tool_log.append({"tool": tc.name, "args": tc.arguments, "result": result})
                     messages.append(
                         {
@@ -191,21 +243,23 @@ def run_agent(
                 tool_log=tool_log,
                 usage=usage,
                 iterations=it,
-                trace_id=tracing.current_trace_id(),
+                trace_id=current_trace_id(),
                 ungrounded_numbers=ungrounded(key_numbers, [t["result"] for t in tool_log]),
+                cost_usd=sum(costs) if costs else None,
             )
-            agent_obs.update(
+            update_root(
                 output=output.model_dump(mode="json"),
                 metadata={
                     "iterations": it,
                     "usage": usage,
+                    "cost_usd": run.cost_usd,
                     "ungrounded_numbers": run.ungrounded_numbers,
                 },
             )
-            tracing.score(
+            score_current_trace(
                 f"{spec.name}.numeric_grounding", 1.0 if not run.ungrounded_numbers else 0.0
             )
             return run
 
-        agent_obs.update(level="ERROR", status_message="max iterations reached")
+        update_root(level="ERROR", status_message="max iterations reached")
     raise AgentError(f"{spec.name}: no valid answer after {max_iterations} iterations")
