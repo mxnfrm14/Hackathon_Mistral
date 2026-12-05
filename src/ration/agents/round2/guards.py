@@ -7,6 +7,7 @@ Removed or changed (the plan cannot keep them):
 - a recommendation with a quantity <= 0
 - purchase of an unknown ingredient, of an item a brief marks BLOCKED, or of any item stored
   in a zone a brief marks BLOCKED
+- purchase of an ingredient with no usage forecast (not forecast in round 1): it cannot be sized
 - purchase above the P90 need of the horizon net of stock -> capped at that need
 - staffing without a staffing brief; extra hours above the P90 gap -> capped at that gap
 
@@ -120,6 +121,13 @@ def apply_guards(
                 notes.append(f"purchase of {r.item} removed: BLOCKED by {blocked[r.item]}")
                 if r.item not in " ".join(p.watch_list):
                     p.watch_list.append(f"{r.item}: blocked by {blocked[r.item]}")
+                continue
+            sizing = ((facts or {}).get("ingredients") or {}).get(r.item, {}).get("need_vs_stock")
+            if isinstance(sizing, dict) and "error" in sizing:
+                notes.append(
+                    f"purchase of {r.item} removed: no usage forecast to size it "
+                    f"({sizing['error']})"
+                )
                 continue
             cap = _fact(facts, "ingredients", r.item, "need_vs_stock", "to_buy_p90")
             if cap is not None and r.quantity > cap:

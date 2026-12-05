@@ -13,7 +13,7 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth forecast test lint backtest check smoke agents test-live ingest-sales ingest-extra build-app-sales round1 clean
+.PHONY: help setup synth forecast test lint backtest check smoke agents agents-fixture test-live ingest-sales ingest-extra build-app-sales round1 clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
@@ -24,7 +24,8 @@ help:
 	@echo "make backtest   run the validation slice and write reports/backtest.md"
 	@echo "make check      check that ClickHouse, Langfuse and Mistral answer"
 	@echo "make smoke      run one traced agent through all services (synthetic data)"
-	@echo "make agents     round 2: agents evaluate the Timestral forecasts, planner recommends (AS_OF=YYYY-MM-DD, costs tokens)"
+	@echo "make agents     round 2 on real data: agents evaluate the forecasts stored by round 1, planner recommends (RUN_ID=..., costs tokens)"
+	@echo "make agents-fixture  round 2 on the SYNTHETIC fixture, forecast live (AS_OF=YYYY-MM-DD, costs tokens)"
 	@echo "make test-live  run the live end-to-end test (costs a few tokens)"
 	@echo "make ingest-sales  load the real Kaggle bakery sales into ClickHouse"
 	@echo "make ingest-extra  load the extra sales datasets (ddop, Bread Basket, Favorita)"
@@ -57,11 +58,15 @@ check:
 smoke:
 	$(RUN) python -m ration.smoke
 
-# Agent round. PROVIDER=module:Class plugs in the real data; default is the SYNTHETIC fixture.
-# The default date belongs to this target only: a global `AS_OF ?=` would also pin `make round1`.
-AGENTS_AS_OF := $(or $(AS_OF),2021-12-13)
+# Round 2 on the real bakery: reads the forecasts round 1 stored (RUN_ID, default the latest
+# run, not after AS_OF when given). Run `make round1` first.
 agents:
-	$(RUN) python -m ration.agents.round2 --as-of $(AGENTS_AS_OF) --clickhouse $(if $(PROVIDER),--provider $(PROVIDER))
+	$(RUN) python -m ration.agents.round2 --round1 $(or $(RUN_ID),latest) $(if $(AS_OF),--as-of $(AS_OF)) --clickhouse
+
+# Round 2 on the SYNTHETIC fixture, forecast live by Timestral (plumbing check, no round 1).
+# The default date belongs to this target only: a global `AS_OF ?=` would also pin `make round1`.
+agents-fixture:
+	$(RUN) python -m ration.agents.round2 --as-of $(or $(AS_OF),2021-12-13) --clickhouse $(if $(PROVIDER),--provider $(PROVIDER))
 
 test-live:
 	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py

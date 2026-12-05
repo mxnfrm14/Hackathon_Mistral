@@ -120,8 +120,16 @@ def _header(ctx: Context) -> str:
     return (
         f"Decision instant: {v.as_of.isoformat()}. Horizon: {ctx.forecasts.horizon_weeks} "
         f"weeks. Data provenance: {json.dumps(v.provenance, ensure_ascii=False)}.\n"
-        f"Forecast series available: {len(ctx.forecasts.series)}; failed: "
+        f"Forecast source: {ctx.forecasts.source}. Forecast series available "
+        f"({len(ctx.forecasts.series)}): {[f'{k}:{i}' for k, i in ctx.forecasts.series]}; "
+        f"missing or failed: "
         f"{json.dumps(ctx.forecasts.errors) if ctx.forecasts.errors else 'none'}.\n"
+        + (
+            "These forecasts were chosen and stored by round 1: a series that is not listed "
+            "was not forecast, say so and do not invent it.\n"
+            if ctx.forecasts.source.startswith("round1")
+            else ""
+        )
     )
 
 
@@ -139,10 +147,12 @@ def run_round(
     llm: LLMClient,
     *,
     forecaster: SeriesForecaster | None = None,
+    forecasts: ForecastSet | None = None,
     horizon_weeks: int = HORIZON_WEEKS,
     trace: bool | None = None,
     run_id: str | None = None,
 ) -> RoundResult:
+    """`forecasts` given (round 1's stored forecasts): Timestral is not called again."""
     view = VisibleData(provider, as_of)
     run_id = run_id or f"round-{view.as_of:%Y%m%d}-{uuid.uuid4().hex[:8]}"
     if trace is None:
@@ -157,8 +167,12 @@ def run_round(
         if trace
         else nullcontext()
     )
-    with forecast_trace:  # the Timestral calls are spans: they need an active trace
-        forecasts = build_forecasts(view, horizon_weeks, forecaster)
+    if forecasts is not None:
+        if forecasts.as_of != view.as_of:
+            raise ValueError("the stored forecasts and the round must share the decision instant")
+    else:
+        with forecast_trace:  # the Timestral calls are spans: they need an active trace
+            forecasts = build_forecasts(view, horizon_weeks, forecaster)
     if not forecasts.series:
         raise RuntimeError(f"no forecast could be produced: {forecasts.errors}")
     ctx = Context(view, forecasts)

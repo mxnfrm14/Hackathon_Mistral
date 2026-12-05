@@ -1,10 +1,14 @@
 """Run one agent round.
 
-    uv run python -m ration.agents.round2 --as-of 2021-12-13
+    uv run python -m ration.agents.round2 --round1 latest        # real data, round-1 forecasts
+    uv run python -m ration.agents.round2 --round1 <run_id>
+    uv run python -m ration.agents.round2 --as-of 2021-12-13     # SYNTHETIC fixture
     uv run python -m ration.agents.round2 --as-of 2021-12-13 --provider mypkg.module:MyProvider
 
-Without --provider, the SYNTHETIC fixture bakery is used (labelled so in the output).
-Calls Timestral and Mistral for real (costs tokens). Writes data/runs/<run_id>.json.
+--round1 reads the real bakery tables and the forecasts round 1 stored in ClickHouse: the
+decision instant is that run's, and Timestral is not called again. Without it, the SYNTHETIC
+fixture (or --provider) is forecast live by Timestral. Mistral is called for real (costs
+tokens). Writes data/runs/<run_id>.json.
 """
 
 from __future__ import annotations
@@ -30,14 +34,35 @@ def _provider(spec: str | None):
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--as-of", required=True, help="decision date (Monday), YYYY-MM-DD")
+    ap.add_argument("--as-of", help="decision date (Monday), YYYY-MM-DD")
+    ap.add_argument(
+        "--round1",
+        metavar="RUN_ID",
+        help="read the forecasts of this round-1 run ('latest': the newest one, not after "
+        "--as-of when given) and the real bakery data",
+    )
     ap.add_argument("--provider", help="module:Class implementing DataProvider")
     ap.add_argument("--horizon", type=int, default=8)
     ap.add_argument("--clickhouse", action="store_true", help="also write to ClickHouse")
     args = ap.parse_args(argv)
 
-    as_of = pd.Timestamp(args.as_of).tz_localize("UTC") + pd.Timedelta(hours=6)
-    result = run_round(_provider(args.provider), as_of, MistralLLM(), horizon_weeks=args.horizon)
+    as_of = None
+    if args.as_of:
+        as_of = pd.Timestamp(args.as_of).tz_localize("UTC") + pd.Timedelta(hours=6)
+    if args.round1:
+        from .bakery_provider import load_round1
+
+        provider, forecasts = load_round1(
+            None if args.round1 == "latest" else args.round1, not_after=as_of
+        )
+        print(f"round 1: {forecasts.source}, {len(forecasts.series)} stored forecast series")
+        result = run_round(provider, provider.as_of, MistralLLM(), forecasts=forecasts)
+    elif as_of is None:
+        ap.error("give --round1 (real data) or --as-of (synthetic fixture)")
+    else:
+        result = run_round(
+            _provider(args.provider), as_of, MistralLLM(), horizon_weeks=args.horizon
+        )
     path = save_json(result)
     if args.clickhouse:
         print("clickhouse:", store_clickhouse(result))

@@ -577,3 +577,135 @@ def test_leakage_still_stops_the_round():
     script["Yield & Finance"] = [[("get_finance", {})], brief("yield_finance")]
     with pytest.raises(LeakageError):
         run_round(_LeakyProvider(), AS_OF, ScriptedLLM(script), forecaster=naive, trace=False)
+
+
+# -- round 1 -> round 2: the stored forecasts are what round 2 evaluates --------------------
+def _round1_run(fake_tables):
+    """A scripted round 1 on the fake bakery tables, with a fake Timestral."""
+    from conftest import FAKE_AS_OF, make_fake_query
+    from conftest import ScriptedLLM as Round1LLM
+    from ration.agents.calcs import upcoming_events
+    from ration.agents.data import BakeryData
+    from ration.agents.round1 import run_round1
+    from ration.agents.store import MemoryStore
+    from ration.forecast.timestral import TimestralResult
+
+    levels = tuple(sorted({i / 20 for i in range(1, 20)} | {0.01, 0.99}))
+
+    def timestral(values, length, covariates):
+        quantiles = [[100.0 * (s + 1) + 10 * lv for lv in levels] for s in range(length)]
+        median = [q[levels.index(0.5)] for q in quantiles]
+        return TimestralResult(quantile_levels=levels, median=median, quantiles=quantiles)
+
+    requests = [
+        ("article_units", "galettes", "g"),
+        ("ingredient_kg", "butter", "b"),
+        ("ingredient_price", "butter", "p"),
+        ("bake_hours", "all", "h"),
+        ("ingredient_price", "flour", "index"),
+    ]
+    plan = {
+        "agent": "market",
+        "events_considered": [e["event"] for e in upcoming_events(FAKE_AS_OF, 8)],
+        "requests": [{"kind": k, "target": t, "reason": r} for k, t, r in requests],
+        "metrics_chosen": [{"name": "m", "why": "w"}],
+    }
+    query = make_fake_query(fake_tables)
+    store = MemoryStore()
+    res = run_round1(
+        FAKE_AS_OF,
+        Round1LLM({"market": [[("series_catalog", {})], plan]}),
+        BakeryData(FAKE_AS_OF, query=query),
+        store,
+        timestral,
+        agents=["market"],
+    )
+    return res, store, query
+
+
+def _bridge(fake_tables):
+    from ration.agents.round2.bakery_provider import (
+        RealBakeryProvider,
+        forecast_set_from_round1,
+    )
+
+    res, store, query = _round1_run(fake_tables)
+    provider = RealBakeryProvider(res.as_of, query=query)
+    fset = forecast_set_from_round1(
+        provider, pd.DataFrame(store.forecasts), res.run_id, pd.DataFrame(store.requests)
+    )
+    return res, store, provider, fset
+
+
+def test_round2_reads_the_forecasts_round1_stored(fake_tables):
+    res, store, provider, fset = _bridge(fake_tables)
+    assert fset.source == f"round1:{res.run_id}" and fset.horizon_weeks == 8
+    assert set(fset.series) == {
+        ("sales", "galettes"),
+        ("usage", "butter"),
+        ("price", "butter"),
+        ("bake_hours", "all"),
+    }
+    assert "price:flour" in fset.errors  # an index is not a EUR price
+    stored = [r for r in store.forecasts if r["series_key"] == "ingredient_kg:butter"]
+    butter = fset.get("usage", "butter")
+    assert butter.p("p50") == [round(r["p50"], 3) for r in stored]  # the very same numbers
+    assert butter.points[0]["target_week"] == "2026-03-09"  # the decision week
+    assert butter.issued_at == res.as_of and butter.model_size == "209M"
+    # history served to the agents never goes past the decision instant
+    view = VisibleData(provider, res.as_of)
+    for kind in ("sales", "usage", "price"):
+        assert (view.history(kind)["issued_at"] <= res.as_of).all()
+    assert view.history("sales")["value"].max() < 1_000_000  # fake future rows are huge
+
+
+def test_round2_runs_on_round1_forecasts_without_calling_timestral(fake_tables):
+    res, _, provider, fset = _bridge(fake_tables)
+
+    def forbidden(values, horizon, covariates):
+        raise AssertionError("round 2 must not call Timestral when round 1 stored forecasts")
+
+    plan = {
+        "decision": "ACT",
+        "summary": "Prepare easter.",
+        "recommendations": [
+            _rec("butter", 10.0, related_event="easter"),
+            _rec("sugar", 10.0),  # never forecast in round 1: cannot be sized
+            _rec("staff", 5000.0, kind="STAFFING", unit="h"),
+        ],
+        "rejected_alternatives": [{"option": "wait", "reason": "price"}],
+    }
+    llm = ScriptedLLM(full_script({"storage": "ACT", "staffing": "ACT"}, plan))
+    result = run_round(
+        provider, res.as_of, llm, forecaster=forbidden, forecasts=fset, trace=False
+    )
+    assert "round1:" in llm.tasks["Planner"] and "usage:butter" in llm.tasks["Planner"]
+    kept = {r.item: r for r in result.plan.recommendations}
+    assert "butter" in kept and "sugar" not in kept
+    assert any("no usage forecast" in n for n in result.plan.guard_notes)
+    # the staff gap comes from round 1's bake_hours forecast, and caps the extra hours
+    staff = result.facts["staff"]
+    first_week_hours = fset.get("bake_hours", "all").p("p50")[0]
+    assert staff["weeks"][0]["hours_needed_p50"] == pytest.approx(first_week_hours, abs=0.1)
+    if "staff" in kept:
+        assert kept["staff"].quantity <= sum(w["gap_p90"] for w in staff["weeks"]) + 0.1
+    assert result.to_dict()["forecasts"]["source"] == f"round1:{res.run_id}"
+    assert result.provenance["stock"].startswith("FICTIONAL")
+    assert result.provenance["sales"].startswith("SIMULATED")
+
+
+def test_forecast_from_another_decision_week_or_from_the_future_is_refused(fake_tables):
+    from ration.agents.round2.bakery_provider import (
+        RealBakeryProvider,
+        forecast_set_from_round1,
+    )
+
+    res, store, query = _round1_run(fake_tables)
+    rows = pd.DataFrame(store.forecasts)
+    later = RealBakeryProvider(res.as_of + pd.Timedelta(weeks=2), query=query)
+    stale = forecast_set_from_round1(later, rows, res.run_id)
+    assert not stale.series and all("decision week" in e for e in stale.errors.values())
+
+    earlier = RealBakeryProvider(res.as_of - pd.Timedelta(weeks=1), query=query)
+    with pytest.raises(LeakageError):
+        forecast_set_from_round1(earlier, rows, res.run_id)

@@ -46,7 +46,10 @@ class Context:
             known = self.view.items(kind)
             if item not in known:
                 raise ValueError(f"unknown {kind} item {item!r}; known: {known}")
-            raise ValueError(f"no forecast for {kind}:{item}: {self.forecasts.errors}")
+            why = self.forecasts.errors.get(f"{kind}:{item}")
+            if why is None and self.forecasts.source.startswith("round1"):
+                why = "not requested in round 1"
+            raise ValueError(f"no forecast for {kind}:{item}: {why or 'not forecast'}")
         return fc
 
 
@@ -277,13 +280,28 @@ def staff_hours_gap(ctx: Context, item: str = "staff") -> dict:
     hours = staff.get("weekly_production_hours", 0.0)
     absences = staff.get("absence_hours", {})
     weeks = []
+    # Round 1 forecasts the bakehouse hours as one series (all articles x bake minutes).
+    # Without it, hours are rebuilt from the product forecasts, which is only complete when
+    # every product was forecast (the live-forecast path).
+    bake = ctx.forecasts.get("bake_hours", "all")
+    products = [
+        (ctx.forecasts.get("sales", name), prod) for name, prod in ctx.view.products.items()
+    ]
+    products = [(fc, prod) for fc, prod in products if fc is not None]
+    if bake is None and ctx.forecasts.source.startswith("round1"):
+        raise ValueError(
+            "no forecast for bake_hours:all: round 1 did not forecast the bakehouse hours "
+            f"({ctx.forecasts.errors.get('bake_hours:all', 'not requested')})"
+        )
+    if bake is None and not products:
+        raise ValueError("no sales forecast to derive the bakehouse hours from")
     for h in range(ctx.forecasts.horizon_weeks):
         need50 = need90 = 0.0
         target = None
-        for name, prod in ctx.view.products.items():
-            fc = ctx.forecasts.get("sales", name)
-            if fc is None:
-                continue
+        if bake is not None:
+            pt = bake.points[h]
+            target, need50, need90 = pt["target_week"], pt["p50"], pt["p90"]
+        for fc, prod in [] if bake is not None else products:
             pt = fc.points[h]
             target = pt["target_week"]
             need50 += pt["p50"] * prod.production_minutes_per_unit / 60

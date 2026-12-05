@@ -243,6 +243,12 @@ STAFF_ROSTER: dict = {
     "max_overtime_hours_per_baker_week": 6.0,
     "temp_hourly_cost_eur": 16.0,
 }
+# Fictional finance of the same bakery, read by round 2 (cash check, early-buy trade-off).
+FINANCE: dict[str, float] = {
+    "cash_available_eur": 12000.0,
+    "weekly_purchase_budget_eur": 2500.0,
+    "carrying_cost_pct_per_week": 0.3,
+}
 
 # Sales coverage list, queried 2026-12-05 on sales_app_daily (units, 2025-12-08..2026-12-06,
 # top 95 %, __CLOSED__ excluded), plus every article with a non-empty `event`:

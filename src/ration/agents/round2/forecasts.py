@@ -78,6 +78,9 @@ class ForecastSet:
     horizon_weeks: int
     series: dict[tuple[str, str], ForecastSeries] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
+    # "timestral_live": forecast in this round. "round1:<run_id>": read from round 1's store,
+    # where only the series the round-1 agents asked for exist.
+    source: str = "timestral_live"
 
     def get(self, kind: str, item: str) -> ForecastSeries | None:
         return self.series.get((kind, item))
@@ -86,6 +89,7 @@ class ForecastSet:
         return {
             "as_of": self.as_of.isoformat(),
             "horizon_weeks": self.horizon_weeks,
+            "source": self.source,
             "series": [s.to_dict(actual_weeks=52) for s in self.series.values()],
             "errors": self.errors,
         }
