@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 import pytest
 from pydantic import BaseModel
 
@@ -55,7 +57,6 @@ def test_runs_tool_then_returns_validated_output():
     assert run.ungrounded_numbers == []
     assert run.iterations == 2
     assert run.usage["total"] == 30
-    assert run.cost_usd is None or run.cost_usd >= 0
 
 
 def test_ungrounded_number_is_flagged():
@@ -82,3 +83,53 @@ def test_max_iterations_raises_agent_error():
 def test_tool_value_error_becomes_error_result():
     run = _run([[("boom", {"a": 1})], [("add", {"a": 1, "b": 1})], GOOD])
     assert run.tool_log[0]["result"] == {"error": "bad value"}
+
+
+def test_cost_is_summed_when_prices_are_set(monkeypatch):
+    from ration.config import get_settings
+
+    monkeypatch.setenv("MISTRAL_MODEL", "scripted")
+    monkeypatch.setenv("MISTRAL_PRICE_INPUT_PER_MTOK", "1000000")
+    monkeypatch.setenv("MISTRAL_PRICE_OUTPUT_PER_MTOK", "2000000")
+    get_settings.cache_clear()
+    try:
+        run = _run([[("add", {"a": 2, "b": 3})], GOOD])
+    finally:
+        get_settings.cache_clear()
+    # 2 calls x (10 input tokens x $1/token + 5 output tokens x $2/token)
+    assert run.cost_usd == pytest.approx(40.0)
+
+
+def test_cost_is_none_without_prices(monkeypatch):
+    from ration.config import get_settings
+
+    monkeypatch.setenv("MISTRAL_PRICE_INPUT_PER_MTOK", "")
+    monkeypatch.setenv("MISTRAL_PRICE_OUTPUT_PER_MTOK", "")
+    get_settings.cache_clear()
+    try:
+        run = _run([[("add", {"a": 2, "b": 3})], GOOD])
+    finally:
+        get_settings.cache_clear()
+    assert run.cost_usd is None
+
+
+def test_scripted_by_name_in_parallel_threads(scripted_llm):
+    llm = scripted_llm(
+        {
+            "alpha": [[("add", {"a": 1, "b": 1})], {"answer": "A"}],
+            "beta": [[("add", {"a": 2, "b": 2})], {"answer": "B"}],
+        }
+    )
+    results = {}
+
+    def work(name):
+        spec = AgentSpec(name, f"You are the {name} agent.", ("add",), Out)
+        results[name] = run_agent(spec, "t", llm, REGISTRY, None, session_id="s")
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in ("alpha", "beta")]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert results["alpha"].output.answer == "A"
+    assert results["alpha"].tool_log[0]["result"] == {"sum": 2}
+    assert results["beta"].output.answer == "B"
+    assert results["beta"].tool_log[0]["result"] == {"sum": 4}
