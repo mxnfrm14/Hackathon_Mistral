@@ -20,7 +20,7 @@ import pandas as pd
 
 from ration.agents.calcs import upcoming_events
 from ration.agents.data import BakeryData, default_as_of
-from ration.agents.llm_client import LLMClient, MistralLLM
+from ration.agents.llm_client import LLMClient, MistralLLM, describe_error
 from ration.agents.roles import ROUND1_SPECS
 from ration.agents.runner import AgentError, run_agent
 from ration.agents.schemas import ForecastPlan
@@ -270,7 +270,7 @@ def run_round1(
             )
         except Exception as exc:  # one agent failing (API error, tool bug...) must not abort
             return (
-                exc if isinstance(exc, AgentError) else AgentError(f"{type(exc).__name__}: {exc}")
+                exc if isinstance(exc, AgentError) else AgentError(describe_error(exc))
             )
 
     with ThreadPoolExecutor(max_workers=len(names)) as pool:

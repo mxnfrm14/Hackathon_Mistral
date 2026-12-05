@@ -72,3 +72,21 @@ def test_default_timeout_is_180s(monkeypatch):
         assert get_settings().mistral_timeout_ms == 180_000
     finally:
         get_settings.cache_clear()
+
+
+def test_describe_error_drops_the_http_body():
+    import httpx
+    from mistralai.client.errors import SDKError
+
+    from ration.agents.llm_client import describe_error
+
+    body = '{"title":"Error 520: Web server is returning an unknown error","footer":"x"}' * 20
+    exc = SDKError("API error occurred", httpx.Response(520, text=body))
+    line = describe_error(exc)
+    assert line.startswith("Mistral API error 520") and "retries" in line
+    assert "footer" not in line and len(line) < 120
+    assert describe_error(SDKError("x", httpx.Response(429, text="{}"))).startswith(
+        "Mistral API error 429: rate limit"
+    )
+    assert describe_error(TimeoutError("mistral timed out")) == "TimeoutError: mistral timed out"
+    assert describe_error(TimeoutError()) == "TimeoutError"

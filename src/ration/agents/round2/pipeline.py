@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from ration.agents.llm_client import describe_error
 from ration.observability import tracing
 
 from . import metrics
@@ -175,7 +176,7 @@ def _failure(exc: Exception) -> str:
         raise exc
     if isinstance(exc, AgentError):
         return str(exc)
-    return f"{type(exc).__name__}: {str(exc)[:300]}"
+    return describe_error(exc)
 
 
 def run_round(
@@ -294,7 +295,7 @@ def run_round(
             if isinstance(exc, AgentError) or attempt == PLANNER_ATTEMPTS - 1:
                 errors["planner"] = _failure(exc)
                 break
-            errors["planner_retry"] = f"{type(exc).__name__}: {exc}"
+            errors["planner_retry"] = describe_error(exc)
     if raw_plan is None:  # keep the briefs: the human still gets them, with no plan
         raw_plan = BusinessPlan(
             decision=Decision.NO_ACTION,

@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from ration.agents.llm_client import LLMClient
+from ration.agents.llm_client import LLMClient, describe_error
 from ration.config import get_settings
 from ration.llm import compute_cost
 from ration.observability.tracing import (
@@ -198,7 +198,7 @@ def run_agent(
                 except Exception as exc:
                     update_root(level="ERROR", status_message=f"{type(exc).__name__}: {exc}")
                     raise AgentError(
-                        f"{spec.name}: {type(exc).__name__}: {exc}",
+                        f"{spec.name}: {describe_error(exc)}",
                         usage=usage,
                         cost_usd=sum(costs) if costs else None,
                         trace_id=current_trace_id(),

@@ -34,6 +34,30 @@ def default_retry_config(timeout_ms: int = 180_000) -> RetryConfig:
     )
 
 
+def describe_error(exc: BaseException) -> str:
+    """One readable line for a failed call, safe to show to the merchant.
+
+    An SDK error carries the whole HTTP body (a page of Cloudflare JSON for a 520): keep the
+    status and what it means, drop the body. The full error stays in the Langfuse trace.
+    """
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "raw_response", None), "status_code", None)
+    if isinstance(status, int):
+        if status == 429:
+            why = "rate limit reached"
+        elif 520 <= status <= 527:
+            why = "the Mistral API returned an unreadable response (Cloudflare)"
+        elif status >= 500:
+            why = "the Mistral API had a server error"
+        else:
+            why = "the request was refused"
+        retried = ", still failing after retries" if status == 429 or status >= 500 else ""
+        return f"Mistral API error {status}: {why}{retried}"
+    first_line = (str(exc).strip().splitlines() or [""])[0]
+    return f"{type(exc).__name__}: {first_line[:200]}".rstrip(": ")
+
+
 @dataclass
 class ToolCallRequest:
     id: str
