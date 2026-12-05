@@ -1,4 +1,4 @@
-.PHONY: setup check test lint
+.PHONY: setup check test lint smoke test-live
 
 setup:
 	uv sync
@@ -12,3 +12,9 @@ test:
 
 lint:
 	uv run ruff check .
+
+smoke:
+	uv run python -m ration.smoke
+
+test-live:
+	RUN_INTEGRATION=1 uv run pytest -v tests/test_smoke_integration.py
