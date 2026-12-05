@@ -1,0 +1,246 @@
+"""The agent round that evaluates the Timestral forecasts.
+
+    forecasts (Timestral, once per series, issued_at <= as_of)
+        -> events agent (runs first, writes the events note)
+        -> 5 specialists in parallel, each reading the events note
+           (yield_finance, quality, market, storage, staffing)
+        -> planner (business plan: purchases + staffing)
+        -> deterministic guards -> PENDING_HUMAN
+
+One Langfuse trace per agent, grouped by session_id = run_id, with cost per run.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import pandas as pd
+
+from ration.observability import tracing
+
+from . import metrics
+from .data import DataProvider, VisibleData
+from .forecasts import HORIZON_WEEKS, ForecastSet, SeriesForecaster, build_forecasts
+from .guards import apply_guards
+from .llm_client import LLMClient
+from .metrics import Context
+from .roles import EVENTS, PLANNER, SPECIALIST_SPECS
+from .runner import AgentError, AgentRun, run_agent
+from .schemas import AgentBrief, BusinessPlan, EventsNote
+from .tools import get_event_calendar
+
+
+@dataclass
+class RoundResult:
+    run_id: str
+    as_of: pd.Timestamp
+    provenance: dict[str, str]
+    forecasts: ForecastSet
+    events_note: EventsNote | None
+    briefs: dict[str, AgentBrief]
+    facts: dict
+    plan: BusinessPlan
+    runs: dict[str, AgentRun] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def usage(self) -> dict[str, int]:
+        total: dict[str, int] = {}
+        for r in self.runs.values():
+            for k, v in r.usage.items():
+                total[k] = total.get(k, 0) + v
+        return total
+
+    @property
+    def cost_usd(self) -> float | None:
+        costs = [r.cost_usd for r in self.runs.values() if r.cost_usd is not None]
+        return round(sum(costs), 5) if costs else None
+
+    def to_dict(self) -> dict:
+        return {
+            "run_id": self.run_id,
+            "as_of": self.as_of.isoformat(),
+            "status": self.plan.status,
+            "provenance": self.provenance,
+            "plan": self.plan.model_dump(mode="json"),
+            "events_note": self.events_note.model_dump(mode="json") if self.events_note else None,
+            "briefs": {k: b.model_dump(mode="json") for k, b in self.briefs.items()},
+            "facts": self.facts,
+            "forecasts": self.forecasts.to_dict(),
+            "errors": self.errors,
+            "agents": {
+                k: {
+                    "iterations": r.iterations,
+                    "tools_called": [t["tool"] for t in r.tool_log],
+                    "usage": r.usage,
+                    "cost_usd": r.cost_usd,
+                    "trace_id": r.trace_id,
+                    "trace_url": r.trace_url,
+                    "ungrounded_numbers": r.ungrounded_numbers,
+                }
+                for k, r in self.runs.items()
+            },
+            "usage": self.usage,
+            "cost_usd": self.cost_usd,
+        }
+
+
+def facts_sheet(ctx: Context) -> dict:
+    """Deterministic numbers the planner may quote: needs, stock, prices, staff gap."""
+    out: dict = {"ingredients": {}, "zones": {}, "staff": None}
+    for name in ctx.view.ingredients:
+        row: dict = {}
+        for metric in ("need_vs_stock", "price_trend", "expiry_risk"):
+            try:
+                res = metrics.compute(ctx, metric, name)
+            except ValueError as exc:
+                row[metric] = {"error": str(exc)}
+                continue
+            res.pop("weekly", None)
+            res.pop("metric", None)
+            res.pop("item", None)
+            row[metric] = res
+        out["ingredients"][name] = row
+    for zone in ctx.view.storage_capacity().values:
+        out["zones"][zone] = metrics.zone_saturation(ctx, zone)
+    try:
+        out["staff"] = metrics.staff_hours_gap(ctx)
+    except ValueError as exc:
+        out["staff"] = {"error": str(exc)}
+    out["finance"] = dict(ctx.view.finance().values)
+    return out
+
+
+def _header(ctx: Context) -> str:
+    v = ctx.view
+    return (
+        f"Decision instant: {v.as_of.isoformat()}. Horizon: {ctx.forecasts.horizon_weeks} "
+        f"weeks. Data provenance: {json.dumps(v.provenance, ensure_ascii=False)}.\n"
+        f"Forecast series available: {len(ctx.forecasts.series)}; failed: "
+        f"{json.dumps(ctx.forecasts.errors) if ctx.forecasts.errors else 'none'}.\n"
+    )
+
+
+def run_round(
+    provider: DataProvider,
+    as_of: pd.Timestamp | object,
+    llm: LLMClient,
+    *,
+    forecaster: SeriesForecaster | None = None,
+    horizon_weeks: int = HORIZON_WEEKS,
+    trace: bool | None = None,
+    run_id: str | None = None,
+) -> RoundResult:
+    view = VisibleData(provider, as_of)
+    run_id = run_id or f"round-{view.as_of:%Y%m%d}-{uuid.uuid4().hex[:8]}"
+    if trace is None:
+        trace = tracing.enabled()
+    forecasts = build_forecasts(view, horizon_weeks, forecaster)
+    if not forecasts.series:
+        raise RuntimeError(f"no forecast could be produced: {forecasts.errors}")
+    ctx = Context(view, forecasts)
+    header = _header(ctx)
+    runs: dict[str, AgentRun] = {}
+    errors: dict[str, str] = {}
+    common = {"session_id": run_id, "trace": trace}
+
+    # 1. events agent, first
+    events_note: EventsNote | None = None
+    try:
+        runs["events"] = run_agent(
+            EVENTS,
+            header + "Analyse the events in the horizon and write your note.",
+            llm,
+            ctx,
+            **common,
+        )
+        events_note = runs["events"].output
+    except AgentError as exc:
+        errors["events"] = str(exc)
+    note_json = (
+        events_note.model_dump_json(indent=1)
+        if events_note
+        else '{"missing": true, "fallback_calendar": ' + json.dumps(get_event_calendar(ctx)) + "}"
+    )
+
+    # 2. specialists, in parallel, all reading the events note
+    task = (
+        header
+        + "Events note (from the events agent):\n"
+        + note_json
+        + ("\n\nEvaluate the forecasts for your domain, choose your metrics, emit your brief.")
+    )
+    with ThreadPoolExecutor(max_workers=len(SPECIALIST_SPECS)) as pool:
+        futures = {
+            name: pool.submit(
+                run_agent, spec, task, llm, ctx, forced_fields={"agent": name}, **common
+            )
+            for name, spec in SPECIALIST_SPECS.items()
+        }
+        for name, fut in futures.items():
+            try:
+                runs[name] = fut.result()
+            except AgentError as exc:
+                errors[name] = str(exc)
+    briefs: dict[str, AgentBrief] = {n: runs[n].output for n in SPECIALIST_SPECS if n in runs}
+
+    # 3. planner
+    facts = facts_sheet(ctx)
+    briefs_payload = {k: b.model_dump(mode="json") for k, b in briefs.items()}
+    briefs_payload.update(
+        {k: {"missing": True, "error": e} for k, e in errors.items() if k in SPECIALIST_SPECS}
+    )
+    planner_task = (
+        header
+        + "Events note:\n"
+        + note_json
+        + "\n\nSpecialist briefs:\n"
+        + json.dumps(briefs_payload, ensure_ascii=False, indent=1)
+        + "\n\nFacts sheet:\n"
+        + json.dumps(facts, ensure_ascii=False, default=str)
+        + "\n\nProduce the business plan."
+    )
+    runs["planner"] = run_agent(
+        PLANNER,
+        planner_task,
+        llm,
+        ctx,
+        **common,
+        extra_sources=[
+            facts,
+            briefs_payload,
+            events_note.model_dump(mode="json") if events_note else None,
+        ],
+    )
+
+    # 4. guards
+    horizon_events = [e["event"] for e in get_event_calendar(ctx)["events_in_horizon"]]
+    plan = apply_guards(
+        runs["planner"].output,
+        briefs,
+        ingredients=view.ingredients,
+        free_capacity_kg={z: v["free_kg"] for z, v in facts["zones"].items()},
+        events_in_horizon=horizon_events,
+        events_note=events_note,
+    )
+    if runs["planner"].ungrounded_numbers:
+        plan.guard_notes.append(
+            f"planner quoted numbers not found in its inputs: {runs['planner'].ungrounded_numbers}"
+        )
+    if trace:
+        tracing.flush()
+    return RoundResult(
+        run_id=run_id,
+        as_of=view.as_of,
+        provenance=view.provenance,
+        forecasts=forecasts,
+        events_note=events_note,
+        briefs=briefs,
+        facts=facts,
+        plan=plan,
+        runs=runs,
+        errors=errors,
+    )

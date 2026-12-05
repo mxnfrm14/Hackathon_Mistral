@@ -552,3 +552,74 @@ Price `issued_at` = observation date + 7 days; weekly series carry the last know
 - **Flour** (`flour_indice`): price INDEX (unit "index", not EUR/kg), observed at month end;
   the series ends 2025-01, so it is stale (> 13 weeks) for any 2026 decision.
 - Stock: table `stock_levels`; falls back to `bakery.INITIAL_STOCK_KG`, labelled fictional.
+
+## 2026-12-05 — Agent round on the Timestral forecasts (`src/ration/agents/`)
+
+**Decided with Erwan (2026-12-05).**
+- The pipeline that lived in `agents/` (separate uv project, stub forecast, Rungis
+  products) is **migrated into the main package**: it shares `config`, `llm`, tracing and
+  the real Timestral client, and no longer shadows `src/ration`. `agents/` is left in
+  place, untouched, until the team agrees to delete it.
+- **One round covers the whole bakery**, not one product: the planner arbitrates between
+  ingredients (shared cash, shared cold room) and staffing, and outputs one `BusinessPlan`.
+- **Events agent added** (brainstorm [Ouvert] → decided). It runs first and its note goes to
+  every specialist and to the planner. **Contrarian not kept** in this round.
+- **Data is built by a teammate.** The agents code against `DataProvider`
+  (`docs/AGENTS_DATA_CONTRACT.md`); a SYNTHETIC fixture bakery stands in until then.
+
+**Flow.** Forecasts (one Timestral call per series: sales per product, usage and price per
+ingredient, event calendar as covariates) → events agent → 5 specialists in parallel
+(yield_finance, quality, market, storage, staffing) → planner → deterministic guards →
+`PENDING_HUMAN`. JSON in `data/runs/`, ClickHouse with `--clickhouse`.
+
+**Metric choice.** Each specialist has a catalog subset (`roles.py`); the LLM chooses which
+metrics to compute and must say why (`metrics_chosen`). The arithmetic is plain Python
+(`metrics.py`), and the runner refuses a metric outside the agent's catalog. Every quoted
+number is checked against tool outputs (`numeric_grounding` score in Langfuse).
+
+**Verdicts are domain-neutral** (`ACT / WATCH / BLOCKED / CALM`) instead of the spec's
+`BUY_*`, because Staffing and Storage verdicts are not about buying. The planner decides
+`ACT` or `NO_ACTION`; spec decisions (BUY_NOW, STAGGER...) become per-recommendation text.
+
+**Guards (outside the LLM).** Unanimous CALM → NO_ACTION; purchase of an item a brief marks
+BLOCKED → removed and put on the watch list; unknown items removed; quantity above free zone
+capacity flagged; specialist or planner silent on an event in the horizon flagged; missing
+brief or events note flagged; status forced to PENDING_HUMAN.
+
+**First live check of step 0 (fixture data, real Timestral, as_of 2021-12-13).** 19 series in
+4.5 s. Galette weeks forecast at ~1.06x January 2021; bûche forecast at **0** for Christmas
+because the history starts in January 2021 (the model never saw a Christmas). That is the
+case the events agent exists for: it must report `forecast_captures_it = UNKNOWN/NO`.
+
+**Not done.** No live LLM run yet (no `.env` on this machine). UI still reads the old
+`agents/` JSON shape; the new `data/runs/round-*.json` shape needs an adapter in
+`ration.ui.sources`. School holidays and the August closure are still absent from the
+calendar.
+
+**Reversal cost.** Low: `run_round` is one function; the provider seam isolates the data.
+
+## 2026-12-05 — Two agent packages merged side by side
+
+**Builder's call** (Maxence delegated it). Maxence's round-1 agents (agents choose what
+Timestral forecasts, real ClickHouse data) and Erwan's agent round (5fe9d86: agents
+evaluate the forecasts, planner, guards, fixture data behind `DataProvider`) were written in
+parallel and both created `src/ration/agents/` with the same module names. Both are kept:
+
+- Round 1 stays in `src/ration/agents/` (`make round1`).
+- Erwan's round moves to `src/ration/agents/round2/` unchanged except import paths
+  (`make agents`, `python -m ration.agents.round2`). It is the "round 2" of the round-1 design.
+- Duplicated today, to unify later: `data`, `llm_client`, `runner`, `schemas`, `store`,
+  `tools`. Next step: implement round 2's `DataProvider` on `BakeryData` and the round-1
+  forecasts in ClickHouse, so round 2 stops using the synthetic fixture.
+- `tracing.enabled()` was added on both sides; one copy kept.
+
+## 2026-12-05 — First live round-1 run
+
+`make round1 AS_OF=2026-12-07` → run_id `998d110c729f4b42b0030a6f6931564a`. Six agents ok, total
+Mistral cost $0.16, 12 distinct series requested (dedupe merged 33 requests), 11 forecast, 88
+forecast rows. `ingredient_price:flour` skipped as stale (flour index ends 2025-01), as designed.
+Last complete sales week is 2026-11-23 (sales end Friday 2026-12-04, so that week is incomplete).
+Galette forecast peaks the week of 2027-01-04 (P50 ≈ 196), bûches 14–27 Dec, butter need and
+bake hours peak late Dec / early Jan. All app-sales series are 100 % simulated after 2022-09:
+round 2 must keep that in mind. Final review fixed a shared ClickHouse session under parallel
+agents (`autogenerate_session_id=False`), added Mistral retries and `MISTRAL_TIMEOUT_MS`.
