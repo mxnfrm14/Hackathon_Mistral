@@ -237,3 +237,40 @@ def test_a_round_run_on_round1_forecasts_is_readable():
     )
     assert series.kind == "bake_hours"
     assert forecast_chart(series, unit="hours/week", events=[]).data
+
+
+def test_new_round_button_shows_the_new_round_or_the_reason_it_failed(
+    tmp_path, as_of, fake_query, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from ration.agents.round2 import launch
+    from ration.agents.round2.pipeline import NoForecastError
+
+    write_round(tmp_path, as_of, fake_query, run_id="first", recs=[], decision="NO_ACTION")
+    calls = []
+
+    def from_round1(**kwargs):
+        calls.append("round1")
+        write_round(tmp_path, as_of, fake_query, run_id="second", recs=[], decision="NO_ACTION")
+        return SimpleNamespace(run_id="second"), None
+
+    def live(*args, **kwargs):
+        calls.append("live")
+        raise NoForecastError({"sales:x": "no Timestral API reachable (HTTP 502)"})
+
+    monkeypatch.setattr(launch, "launch_from_round1", from_round1)
+    monkeypatch.setattr(launch, "launch_round", live)
+    at = app_test(tmp_path, monkeypatch, tmp_path)
+
+    # default: the forecasts round 1 stored, Timestral not called; the new round is selected
+    at.button(key="launch").click().run()
+    assert calls == ["round1"]
+    assert not at.exception and not at.error
+    assert at.session_state["run_id"] == "second"
+
+    # forecasting live while Timestral is down: the screen says why, in one line
+    next(c for c in at.checkbox if "Forecast again" in c.label).check().run()
+    at.button(key="launch").click().run()
+    assert calls == ["round1", "live"]
+    assert len(at.error) == 1 and "no Timestral API reachable (HTTP 502)" in at.error[0].value

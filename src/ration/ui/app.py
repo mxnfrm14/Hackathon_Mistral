@@ -333,12 +333,17 @@ def launch_panel(empty: bool) -> None:
                 st.error(f"The round failed: {failure_reason(exc)}")
                 return
             cached_runs.clear()
-            st.session_state["run_id"] = result.run_id
+            # Not "run_id" itself: that key belongs to the round picker, which is already on
+            # the page, and Streamlit refuses to change a widget's key after it is drawn.
+            st.session_state["new_run_id"] = result.run_id
             st.rerun()
 
 
 def run_picker(loaded: LoadedRuns) -> RoundRun:
     ids = list(loaded.runs)
+    fresh = st.session_state.pop("new_run_id", None)  # a round just launched from this screen
+    if fresh in ids:
+        st.session_state["run_id"] = fresh
     if st.session_state.get("run_id") not in ids:
         st.session_state["run_id"] = ids[0]
 
