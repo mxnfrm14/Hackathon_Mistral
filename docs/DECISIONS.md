@@ -511,3 +511,21 @@ exception to "sales are real, not synthetic" for this table only. Design:
   forecast); event uplift reports the simulated share; agents run in parallel without seeing
   each other; default decision instant Monday 2026-12-07 06:00 UTC.
 - Google Trends left out for now.
+
+## 2026-12-05 — Bakery assumption tables
+
+**Builder's calls** (`src/ration/bakery.py`). All values are ASSUMPTIONS from generic public
+recipes (URLs in `SOURCES`), not this bakery's recipes; stock, capacity and roster are FICTIONAL.
+
+- Recipes in grams per unit sold (eggs 60 g each) for the top-95 % articles of
+  `sales_app_daily` (52 weeks before 2026-12-07) plus every event article, built from a dozen
+  archetypes scaled per article (e.g. baguette flour 180 g, croissant 45 g flour + 25 g butter,
+  galette 8 pers 300 g flour + 330 g butter + 150 g eggs + 140 g sugar). Archetypes share
+  source URLs; accuracy is approximate on purpose.
+- Not mapped (reported as unmapped share by tools): CAFE OU EAU, BOISSON 33CL, TRAITEUR, SUCETTE.
+  Chocolate is not a tracked ingredient (OEUF CHOCOLAT keeps only dairy/sugar share).
+- Bake minutes per unit are generic guesses (0.9 min baguette, 1.6 croissant, 18 galette).
+- Shelf life (days): flour 180, butter 60, eggs 28, sugar 730, milk 7 (university extension guides).
+- Fictional: 4 bakers (35-39 h/week, summer leave weeks), max 6 h overtime per baker-week,
+  temp staff 16 EUR/h; initial stock flour 700 kg, butter 80, eggs 40, sugar 120, milk 50;
+  capacities 1500/200/120/300/150 kg.
