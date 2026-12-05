@@ -151,8 +151,21 @@ def forecast_series(
 
 
 def weekly_values(rows: pd.DataFrame) -> list[float | None]:
-    """Visible rows as a gap-free weekly series, with `None` for missing weeks."""
+    """Visible rows as a gap-free weekly series, with `None` for missing weeks.
+
+    A week published twice (a revision) keeps its latest `issued_at`. A week that is not on
+    the 7-day grid of the first one is an error: it would silently become a missing value.
+    """
+    if "issued_at" in rows.columns:
+        rows = rows.sort_values("issued_at", kind="stable")
+    rows = rows.drop_duplicates("week_start", keep="last").sort_values("week_start")
     weeks = pd.to_datetime(rows["week_start"])
+    off_grid = weeks[((weeks - weeks.min()).dt.days % 7) != 0]
+    if len(off_grid):
+        raise ValueError(
+            f"week_start values are not 7 days apart (e.g. {off_grid.iloc[0].date()}): "
+            "align every row on the same weekday"
+        )
     full = pd.date_range(weeks.min(), weeks.max(), freq=pd.Timedelta(WEEK))
     series = pd.Series(rows["value"].to_numpy(dtype=float), index=weeks).reindex(full)
     return [None if np.isnan(v) else float(v) for v in series.to_numpy()]

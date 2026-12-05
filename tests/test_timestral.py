@@ -160,3 +160,22 @@ def test_resolve_base_url_raises_when_none_reachable(monkeypatch):
     monkeypatch.setattr(timestral.httpx, "get", refuse)
     with pytest.raises(TimestralError, match="no Timestral API reachable"):
         timestral.resolve_base_url(("http://localhost:8000",))
+
+
+def test_weekly_values_keeps_the_latest_revision_and_rejects_off_grid_weeks():
+    from ration.forecast.timestral import weekly_values
+
+    rows = pd.DataFrame(
+        {
+            "week_start": ["2026-01-05", "2026-01-12", "2026-01-12", "2026-01-26"],
+            "issued_at": pd.to_datetime(
+                ["2026-01-12", "2026-01-25", "2026-01-19", "2026-02-02"], utc=True
+            ),
+            "value": [1.0, 3.0, 2.0, 4.0],  # the revision issued on 01-25 says 3.0
+        }
+    )
+    assert weekly_values(rows) == [1.0, 3.0, None, 4.0]
+
+    rows.loc[3, "week_start"] = "2026-01-27"  # a Tuesday
+    with pytest.raises(ValueError, match="7 days apart"):
+        weekly_values(rows)

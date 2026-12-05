@@ -56,7 +56,11 @@ def _r(x: float | None, nd: int = 2) -> float | None:
 
 # -- metrics ------------------------------------------------------------------------------
 def need_vs_stock(ctx: Context, item: str) -> dict:
-    """Usage forecast over the horizon minus current stock = quantity to buy (P50 and P90)."""
+    """Usage forecast over the horizon minus current stock = quantity to buy (P50 and P90).
+
+    The P90 figures are sums of weekly P90s: an upper bound of the P90 of the total, to be
+    read as a conservative need, not as a quantile.
+    """
     fc = ctx.require("usage", item)
     stock = ctx.stock_by_item().get(item, {}).get("quantity", 0.0)
     need50, need90 = sum(fc.p("p50")), sum(fc.p("p90"))

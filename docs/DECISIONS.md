@@ -623,3 +623,54 @@ Galette forecast peaks the week of 2027-01-04 (P50 ≈ 196), bûches 14–27 Dec
 bake hours peak late Dec / early Jan. All app-sales series are 100 % simulated after 2022-09:
 round 2 must keep that in mind. Final review fixed a shared ClickHouse session under parallel
 agents (`autogenerate_session_id=False`), added Mistral retries and `MISTRAL_TIMEOUT_MS`.
+
+## 2026-12-05 — Review of the agent rounds and Timestral, and what was fixed
+
+Full check of the repo (offline suite, live services, live round 1, three code reviews).
+Fixed the same day:
+
+- **Mistral retries.** Every 5xx is retried (`"5XX"`; a Cloudflare 520 failed the staffing
+  agent in a live round-1 run) and the retry budget is `2 x timeout + 60 s`, because the SDK
+  never retries once the elapsed time exceeds the budget. Round 2 uses the same policy and
+  `MISTRAL_TIMEOUT_MS`.
+- **`make round1`** no longer inherits `AS_OF = 2021-12-13` from `make agents`.
+- **Round 1.** A plan that does not name every upcoming event in `events_considered` is sent
+  back to the model. A failed agent keeps its usage, cost and trace id. `agent_runs` is
+  written last, so `latest_run` never returns a run without forecasts. Crossed quantiles are
+  clamped and a non-finite one fails the series. `MAX_ITERATIONS` is 12.
+- **Round 2 guards** (`agents/round2/guards.py`, see its docstring). Removed or capped:
+  CALM briefs force NO_ACTION even when an agent failed; purchases above the P90 need net of
+  stock; extra hours above the P90 gap; zero quantities; items or zones marked BLOCKED.
+  Flagged only: a BLOCKED overall verdict with no item, cumulative zone capacity, cash, shelf
+  life. `guard_notes` written by the LLM are dropped.
+- **Round 2 forecasts.** Week 1 is the decision week for every series: a series whose last
+  visible week lags is forecast `gap` extra steps and those are dropped (same rule as
+  round 1), and a series more than 13 weeks old is an error. Each point carries `lead_weeks`.
+- **Round 2 pipeline.** Any agent failure is recorded instead of crashing the round. A
+  planner failure gives a guarded NO_ACTION plan and the briefs are still saved. A leakage
+  error still stops the round. Timestral calls run inside a `ration.forecasts` trace.
+- **ClickHouse.** `make agents` writes to ClickHouse (`--clickhouse`); `round_forecasts` has a
+  `provenance` column; failed agents are stored with status `ERROR`.
+- **`weekly_values`** keeps the latest revision of a week and rejects off-grid weeks.
+
+Known and NOT fixed (need a decision or a design):
+
+- **Round 2 still runs on the SYNTHETIC fixture.** No `DataProvider` exists on `BakeryData`,
+  and round 2 calls Timestral itself instead of reading round 1's `forecasts` table. The two
+  rounds also use different series keys and tables.
+- **The fixture has no Christmas before 2021-12-13** (history starts 2021-01), so Timestral
+  forecasts 0 bûche at the default `make agents` date. Real data has 156 weeks.
+- **Synthetic market publication time.** `ISSUED_AT_OFFSET` publishes week W on the Monday of
+  W at 06:00, so a decision that Monday already sees W's full-week demand and price. The
+  backtest and forecast-quality reports are optimistic by one week. Round 2's contract says
+  the opposite ("never its Monday"). Changing it changes every backtest number: team call.
+- **Sums of quantiles.** `need_p90_horizon`, `to_buy_p90` and `hours_needed_p90` are sums of
+  weekly (or per-product) P90s. That is an upper bound of the P90 of the total, not the P90
+  itself: read them as "conservative need", and the guards cap on them for that reason.
+- **Round 1 lead time.** Round 1 forecasts `gap + 8` steps (up to about 20 for monthly
+  prices) and stores 8 rows with no `lead_weeks` column in `forecasts`.
+- **`TimestralForecastClient`** rejects a P10 of 0 (`validate_forecast_frame`), so it cannot
+  serve intermittent bakery series. The rounds call `forecast_series` directly.
+- **Dashboard.** `ui/sources.py` cannot read a round-2 run and falls back to the demo runs.
+- **Dead code.** `src/ration/conclusion/` is not imported and still describes the Rungis
+  design.
