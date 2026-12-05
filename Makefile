@@ -13,11 +13,12 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth test lint backtest check smoke test-live clean
+.PHONY: help setup synth forecast test lint backtest check smoke test-live clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
 	@echo "make synth      generate the synthetic market into data/synth/"
+	@echo "make forecast   score every model on validation and write reports/forecast_quality.md"
 	@echo "make test       run the test suite (no network, no API keys needed)"
 	@echo "make lint       run ruff"
 	@echo "make backtest   run the validation slice and write reports/backtest.md"
@@ -32,6 +33,9 @@ setup:
 
 synth:
 	$(RUN) python -m ration.synth.generate_market
+
+forecast:
+	$(RUN) python -m ration.forecast.report
 
 test:
 	$(RUN) pytest
