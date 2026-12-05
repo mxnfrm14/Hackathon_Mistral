@@ -392,3 +392,64 @@ def test_failed_specialist_is_reported_not_fatal(provider):
     result = run_round(provider, AS_OF, ScriptedLLM(script), forecaster=naive, trace=False)
     assert "market" in result.errors and "market" not in result.briefs
     assert any("briefs missing" in n for n in result.plan.guard_notes)
+
+
+class _FlakyPlannerLLM(ScriptedLLM):
+    """Times out on the planner's first call(s), like a slow reasoning model."""
+
+    def __init__(self, script, failures: int):
+        super().__init__(script)
+        self.failures = failures
+
+    def complete(self, messages, tools=None):
+        if self._agent(messages) == "Planner" and self.failures > 0:
+            self.failures -= 1
+            raise TimeoutError("The read operation timed out")
+        return super().complete(messages, tools)
+
+
+def test_planner_timeout_is_retried_once_then_fatal(provider):
+    plan = {
+        "decision": "ACT",
+        "summary": "Prepare galette_season and christmas.",
+        "recommendations": [_rec("butter", 100.0, related_event="galette_season")],
+        "rejected_alternatives": [],
+    }
+    llm = _FlakyPlannerLLM(full_script({"storage": "ACT"}, plan), failures=1)
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert result.plan.decision == Decision.ACT
+    assert "TimeoutError" in result.errors["planner_retry"]  # the retry is reported, not hidden
+
+    llm = _FlakyPlannerLLM(full_script({"storage": "ACT"}, plan), failures=2)
+    with pytest.raises(TimeoutError):
+        run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+
+
+class _OutageLLM(ScriptedLLM):
+    """The API fails (not the agent) for the named agents."""
+
+    def __init__(self, script, down: set[str]):
+        super().__init__(script)
+        self.down = down
+
+    def complete(self, messages, tools=None):
+        if self._agent(messages) in self.down:
+            raise ConnectionError("API error occurred: Status 520")
+        return super().complete(messages, tools)
+
+
+def test_api_failure_of_one_agent_does_not_abort_the_round(provider):
+    plan = {
+        "decision": "ACT",
+        "summary": "Prepare galette_season and christmas.",
+        "recommendations": [_rec("butter", 100.0, related_event="galette_season")],
+        "rejected_alternatives": [],
+    }
+    llm = _OutageLLM(full_script({"yield_finance": "ACT"}, plan), down={"Events", "Storage"})
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert result.events_note is None and "storage" not in result.briefs
+    assert result.errors["storage"].startswith("ConnectionError")
+    assert result.errors["events"].startswith("ConnectionError")
+    assert result.plan.status == "PENDING_HUMAN"
+    notes = " ".join(result.plan.guard_notes)
+    assert "briefs missing" in notes and "events note missing" in notes

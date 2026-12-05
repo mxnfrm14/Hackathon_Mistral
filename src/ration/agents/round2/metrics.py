@@ -60,9 +60,7 @@ def need_vs_stock(ctx: Context, item: str) -> dict:
     fc = ctx.require("usage", item)
     stock = ctx.stock_by_item().get(item, {}).get("quantity", 0.0)
     need50, need90 = sum(fc.p("p50")), sum(fc.p("p90"))
-    weekly = [
-        {"week": p["week"], "need_p50": p["p50"], "need_p90": p["p90"]} for p in fc.points
-    ]
+    weekly = [{"week": p["week"], "need_p50": p["p50"], "need_p90": p["p90"]} for p in fc.points]
     return {
         "unit": ctx.view.ingredients[item].unit,
         "stock": stock,
@@ -167,8 +165,7 @@ def price_vs_last_year(ctx: Context, item: str) -> dict:
     rows = ctx.view.series("price", item)
     by_week = dict(zip(rows["week_start"], rows["value"], strict=True))
     past = [
-        by_week.get(date.fromisoformat(p["target_week"]) - timedelta(weeks=52))
-        for p in fc.points
+        by_week.get(date.fromisoformat(p["target_week"]) - timedelta(weeks=52)) for p in fc.points
     ]
     past = [p for p in past if p is not None]
     now = fmean(fc.p("p50"))
@@ -217,7 +214,9 @@ def early_buy_saving(ctx: Context, item: str) -> dict:
 def cash_committed(ctx: Context, item: str) -> dict:
     """Cost of buying the P50 need (minus stock) now, vs budget and cash."""
     need = need_vs_stock(ctx, item)
-    last = ctx.last_price(item) or 0.0
+    last = ctx.last_price(item)
+    if last is None:  # e.g. flour on the real data: costing it at 0 EUR would be a lie
+        raise ValueError(f"no measured price for {item!r}: its cost cannot be computed")
     fin = ctx.view.finance().values
     cost = need["to_buy_p50"] * last
     budget, cash = fin.get("weekly_purchase_budget_eur"), fin.get("cash_available_eur")

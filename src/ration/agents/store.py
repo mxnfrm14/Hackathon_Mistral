@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Protocol
 
 import pandas as pd
 
-from ration import db
+from ration import bakery, db
 
 SQL_FILE = "sql/004_forecast_round.sql"
 NULLABLE = {"agent_runs": ("cost_usd",), "forecast_requests": ("last_known_week",)}
@@ -74,3 +75,54 @@ def latest_run(as_of: pd.Timestamp, query=db.query_df) -> str | None:
         {"as_of": pd.Timestamp(as_of).to_pydatetime()},
     )
     return None if df.empty else str(df["run_id"].iloc[0])
+
+
+# --- Stock entered by hand (the dashboard writes here) --------------------------------------
+
+
+def current_stock_levels(as_of: pd.Timestamp | None = None, query=db.query_df) -> dict[str, dict]:
+    """Latest stock per ingredient known at `as_of` (default: now), fictional when never entered."""
+    from ration.agents.data import BakeryData
+
+    if query is db.query_df:
+        db.run_sql_file(SQL_FILE)  # stock_levels must exist before it is read
+    return BakeryData(as_of or pd.Timestamp.now(tz="UTC"), query=query).stock_levels()
+
+
+def write_stock_levels(
+    kg_by_ingredient: dict[str, float],
+    *,
+    source: str = "entered by hand",
+    issued_at: datetime | None = None,
+    insert=db.insert_df,
+) -> int:
+    """Append one hand-entered count per ingredient (`is_fictional = 0`). Returns rows written.
+
+    `issued_at` is the instant of the count: a round only sees it if its decision instant is
+    later (rule #1), so a count never leaks into a past decision.
+    """
+    unknown = sorted(set(kg_by_ingredient) - set(bakery.INGREDIENTS))
+    if unknown:
+        raise ValueError(f"unknown ingredients {unknown}; valid: {list(bakery.INGREDIENTS)}")
+    bad = {k: v for k, v in kg_by_ingredient.items() if not (v == v and 0 <= v < float("inf"))}
+    if bad:
+        raise ValueError(f"stock must be a finite number >= 0: {bad}")
+    if not kg_by_ingredient:
+        return 0
+    if insert is db.insert_df:
+        db.run_sql_file(SQL_FILE)
+    issued_at = issued_at or datetime.now(UTC).replace(microsecond=0)
+    if issued_at.tzinfo is None:
+        raise ValueError("issued_at must be timezone-aware (UTC)")
+    rows = [
+        {
+            "ingredient": name,
+            "kg": float(kg),
+            "issued_at": issued_at,
+            "is_fictional": 0,
+            "source": source,
+        }
+        for name, kg in kg_by_ingredient.items()
+    ]
+    insert("stock_levels", pd.DataFrame(rows))
+    return len(rows)

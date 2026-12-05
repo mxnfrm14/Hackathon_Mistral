@@ -1,9 +1,12 @@
 """Run one agent round.
 
-    uv run python -m ration.agents.round2 --as-of 2021-12-13
+    uv run python -m ration.agents.round2                       # real data, next Monday
+    uv run python -m ration.agents.round2 --as-of 2026-12-07
+    uv run python -m ration.agents.round2 --as-of 2021-12-13 --fixture
     uv run python -m ration.agents.round2 --as-of 2021-12-13 --provider mypkg.module:MyProvider
 
-Without --provider, the SYNTHETIC fixture bakery is used (labelled so in the output).
+By default the round reads the real bakery tables in ClickHouse (`BakeryProvider`). `--fixture`
+switches to the SYNTHETIC fixture bakery (offline data, labelled so in the output).
 Calls Timestral and Mistral for real (costs tokens). Writes data/runs/<run_id>.json.
 """
 
@@ -13,34 +16,41 @@ import argparse
 import importlib
 import json
 
-import pandas as pd
-
-from .fixture import FixtureBakeryProvider
-from .llm_client import MistralLLM
-from .pipeline import run_round
-from .store import save_json, store_clickhouse
+from .launch import decision_instant, launch_round
 
 
-def _provider(spec: str | None):
-    if not spec:
+def _provider(spec: str | None, fixture: bool):
+    if fixture:
+        from .fixture import FixtureBakeryProvider
+
         return FixtureBakeryProvider()
+    if not spec:
+        return None  # launch_round builds the real BakeryProvider
     module, _, attr = spec.partition(":")
     return getattr(importlib.import_module(module), attr)()
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--as-of", required=True, help="decision date (Monday), YYYY-MM-DD")
-    ap.add_argument("--provider", help="module:Class implementing DataProvider")
+    ap.add_argument("--as-of", help="decision date (Monday), YYYY-MM-DD; default: next Monday")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--provider", help="module:Class implementing DataProvider")
+    source.add_argument("--fixture", action="store_true", help="SYNTHETIC fixture bakery")
     ap.add_argument("--horizon", type=int, default=8)
     ap.add_argument("--clickhouse", action="store_true", help="also write to ClickHouse")
     args = ap.parse_args(argv)
 
-    as_of = pd.Timestamp(args.as_of).tz_localize("UTC") + pd.Timedelta(hours=6)
-    result = run_round(_provider(args.provider), as_of, MistralLLM(), horizon_weeks=args.horizon)
-    path = save_json(result)
+    provider = _provider(args.provider, args.fixture)
+    if provider is not None and not args.as_of:
+        ap.error("--as-of is required with --fixture or --provider")
+    result, path = launch_round(
+        decision_instant(args.as_of) if args.as_of else None,
+        provider=provider,
+        horizon_weeks=args.horizon,
+        clickhouse=args.clickhouse,
+    )
     if args.clickhouse:
-        print("clickhouse:", store_clickhouse(result))
+        print("clickhouse: forecasts and agent outputs written")
 
     plan = result.plan
     print(f"\nrun {result.run_id}  as_of {result.as_of.isoformat()}  -> {path}")

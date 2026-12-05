@@ -146,8 +146,12 @@ def compute_metric(ctx: Context, metric: str, item: str) -> dict:
 TOOLS: dict[str, Tool] = {
     t.name: t
     for t in [
-        Tool("list_items", "Products, ingredients, zones and data provenance.", _obj({}, []),
-             list_items),
+        Tool(
+            "list_items",
+            "Products, ingredients, zones and data provenance.",
+            _obj({}, []),
+            list_items,
+        ),
         Tool(
             "get_forecast",
             "Timestral forecast (P10/P50/P90 per week, 1..8) for a series, plus the last 12 "
@@ -159,34 +163,59 @@ TOOLS: dict[str, Tool] = {
         Tool(
             "get_history",
             "Measured weekly values of a series (only data known at the decision instant).",
-            _obj({"kind": _KIND, "item": _ITEM, "weeks": {"type": "integer"}},
-                 ["kind", "item"]),
+            _obj({"kind": _KIND, "item": _ITEM, "weeks": {"type": "integer"}}, ["kind", "item"]),
             get_history,
         ),
-        Tool("get_event_calendar", "Bakery events (galette, Christmas, Easter...) in the "
-             "forecast horizon, with weeks until start.", _obj({}, []), get_event_calendar),
+        Tool(
+            "get_event_calendar",
+            "Bakery events (galette, Christmas, Easter...) in the "
+            "forecast horizon, with weeks until start.",
+            _obj({}, []),
+            get_event_calendar,
+        ),
         Tool(
             "measure_event_effect",
             "Uplift of an event on a series in past years (event weeks vs the 4 weeks "
             "before), and how the current forecast compares in the upcoming event weeks.",
-            _obj({"event": {"type": "string", "enum": list(EVENT_WINDOWS)}, "kind": _KIND,
-                  "item": _ITEM}, ["event", "kind", "item"]),
+            _obj(
+                {
+                    "event": {"type": "string", "enum": list(EVENT_WINDOWS)},
+                    "kind": _KIND,
+                    "item": _ITEM,
+                },
+                ["event", "kind", "item"],
+            ),
             measure_event_effect,
         ),
-        Tool("get_stock", "Current stock per ingredient and storage capacity per zone.",
-             _obj({}, []), get_stock),
-        Tool("get_finance", "Cash, weekly purchase budget, carrying cost.", _obj({}, []),
-             get_finance),
-        Tool("get_staff", "Bakehouse hours, planned absences, extra-staff cost, hiring lead "
-             "time.", _obj({}, []), get_staff),
-        Tool("list_metrics", "The metric catalog: name, what `item` is, description.",
-             _obj({}, []), list_metrics),
+        Tool(
+            "get_stock",
+            "Current stock per ingredient and storage capacity per zone.",
+            _obj({}, []),
+            get_stock,
+        ),
+        Tool(
+            "get_finance", "Cash, weekly purchase budget, carrying cost.", _obj({}, []), get_finance
+        ),
+        Tool(
+            "get_staff",
+            "Bakehouse hours, planned absences, extra-staff cost, hiring lead time.",
+            _obj({}, []),
+            get_staff,
+        ),
+        Tool(
+            "list_metrics",
+            "The metric catalog: name, what `item` is, description.",
+            _obj({}, []),
+            list_metrics,
+        ),
         Tool(
             "compute_metric",
             "Compute one catalog metric for one item. Choose metrics that matter for your "
             "domain; you must justify each choice in your brief.",
-            _obj({"metric": {"type": "string", "enum": list(metrics.CATALOG)}, "item": _ITEM},
-                 ["metric", "item"]),
+            _obj(
+                {"metric": {"type": "string", "enum": list(metrics.CATALOG)}, "item": _ITEM},
+                ["metric", "item"],
+            ),
             compute_metric,
         ),
     ]
@@ -207,4 +236,3 @@ def call_tool(ctx: Context, name: str, args: dict[str, Any]) -> dict:
         raise
     except (TypeError, ValueError, KeyError, ZeroDivisionError) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
-

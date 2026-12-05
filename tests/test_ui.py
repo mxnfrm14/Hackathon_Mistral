@@ -1,159 +1,207 @@
-"""Demo UI: fixtures honour the contract, client-side validators, data sources."""
+"""Dashboard: it reads the rounds the backend wrote, checks the edited plan, logs decisions.
+
+The round under test is produced by the real pipeline on the real-data provider (offline
+tables, scripted LLM), so a change of the backend JSON breaks these tests, not the screen.
+"""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from ration.ui.build_fixtures import build
-from ration.ui.contract import DemoRun, ProductParams
+from ration.agents.round2.bakery_provider import BakeryProvider
+from ration.agents.round2.pipeline import run_round
+from ration.agents.round2.store import save_json
+from ration.ui.charts import forecast_chart, staff_chart, week_label
+from ration.ui.checks import PlanLine, check_plan
+from ration.ui.contract import RoundRun
 from ration.ui.decisions import record_decision
-from ration.ui.sources import adapt_pipeline_result, load_backend, load_fixtures
-from ration.ui.validators import check_plan, project_stock
+from ration.ui.sources import load_runs
+from test_agents_round import ScriptedLLM, _rec, full_script, naive
+
+APP = Path(__file__).resolve().parents[1] / "src" / "ration" / "ui" / "app.py"
+RECS = [
+    _rec("butter", 60.0, related_event="galette_season", estimated_cost_eur=300.0),
+    _rec("flour", 400.0, estimated_cost_eur=None),
+    _rec("staff", 12.0, kind="STAFFING", unit="hours", estimated_cost_eur=192.0),
+]
 
 
-@pytest.fixture(scope="module")
-def runs() -> dict[str, DemoRun]:
-    return load_fixtures().runs
-
-
-def plan_of(run: DemoRun) -> dict[int, float]:
-    return {wp.week: wp.kg for wp in run.plan()}
-
-
-def failing(run: DemoRun, plan: dict[int, float]) -> set[str]:
-    return {r.name for r in check_plan(run, plan).results if not r.passed}
-
-
-def test_committed_fixture_is_up_to_date():
-    from ration.ui.build_fixtures import FIXTURE_PATH
-
-    assert json.loads(FIXTURE_PATH.read_text(encoding="utf-8")) == json.loads(
-        json.dumps(build(), ensure_ascii=False)
-    ), "run `make ui-fixtures` and commit the result"
-
-
-def test_three_scenarios_tell_the_story(runs):
-    assert list(runs) == ["fete", "refus", "silence"]
-    assert runs["fete"].conclusion.decision == "STAGGER"
-    assert runs["refus"].conclusion.decision == "ESCALATE"
-    assert any(b.verdict == "BLOCKED" and b.agent == "quality" for b in runs["refus"].briefs)
-    silence = runs["silence"]
-    assert silence.conclusion.decision == "NO_ACTION"
-    assert {b.verdict for b in silence.briefs} == {"CALM"}
-    assert not silence.conclusion.orders
-    for run in runs.values():
-        assert run.is_synthetic
-        assert len(run.briefs) == 4
-        assert len(run.forecast("purchase_price_eur")) == 12
-        assert len(run.forecast("demand_kg")) == 12
-        assert all(f.issued_at and f.issued_at[:10] <= run.run_date for f in run.forecasts)
-        assert all(f.p10 <= f.p50 <= f.p90 for f in run.forecasts)
-
-
-def test_fete_peak_is_in_the_holiday_weeks(runs):
-    price = runs["fete"].forecast("purchase_price_eur")
-    peak = max(range(len(price)), key=lambda w: price[w].p50)
-    assert peak == 3
-
-
-def test_recommended_plans_pass_every_validator(runs):
-    for run in runs.values():
-        assert check_plan(run, plan_of(run)).passed, run.scenario
-
-
-def test_one_notch_up_in_week_3_trips_the_capacity_guard(runs):
-    run = runs["fete"]
-    plan = plan_of(run)
-    plan[3] += 10
-    assert failing(run, plan) == {"storage_cap"}
-
-
-def test_shelf_life_gate_catches_early_buying(runs):
-    run = runs["fete"]
-    plan = plan_of(run)
-    plan[0] += 300  # bought in week 0, poultry keeps 10 days
-    plan[3] -= 100
-    assert "shelf_life_gate" in failing(run, plan)
-
-
-def test_size_cap_and_price_sanity(runs):
-    run = runs["fete"]
-    plan = plan_of(run)
-    plan[6] = 400  # far above the P90 need of a quiet week
-    assert "size_cap" in failing(run, plan)
-
-    bad = run.model_copy(deep=True)
-    bad.conclusion.orders[0].weeks_plan[1].expected_price_eur = 99.0
-    assert "price_sanity" in failing(bad, plan_of(bad))
-
-
-def test_stock_projection_is_fefo_and_counts_waste():
-    params = ProductParams(product="x", label="X", shelf_life_days=7, capacity_kg=100)
-    proj = project_stock(params, {0: 70}, [35, 35])
-    assert proj.peak_kg[0] == 70
-    assert proj.waste_kg == [0, 35]  # the second half expires on day 7, unsold
-    assert proj.expired_batches == [(0, 35.0)]
-
-
-def test_missing_product_params_blocks_approval(runs):
-    run = runs["fete"].model_copy(update={"product_params": None})
-    assert not check_plan(run, plan_of(run)).passed
-
-
-def test_backend_falls_back_to_fixtures_when_empty(tmp_path):
-    loaded = load_backend(tmp_path)
-    assert loaded.source == "fixtures"
-    assert loaded.notices
-
-
-def test_backend_reads_pipeline_result_shape(tmp_path, runs):
-    fete = runs["fete"]
-    raw = {
-        "product": "poultry",
-        "as_of": "2026-12-07",
-        "is_synthetic": True,
-        "briefs": {b.agent: b.model_dump() | {"notes": []} for b in fete.briefs},
-        "draft": {},
-        "challenge": {
-            "stance": "CHALLENGE",
-            "objections": [{"claim": "too early", "counter_argument": "shelf life"}],
-        },
-        "final": fete.conclusion.model_dump() | {"agent": "planner", "product": "poultry"},
-        "trace_ids": {"yield": "abc", "market": None},
-        "cost_eur": 0.05,
+def write_round(directory: Path, as_of, query, run_id="r1", recs=RECS, decision="ACT") -> Path:
+    plan = {
+        "decision": decision,
+        "summary": "Prepare galette_season and christmas.",
+        "recommendations": list(recs),
+        "rejected_alternatives": [{"option": "wait", "reason": "price"}],
     }
-    (tmp_path / "poultry.json").write_text(json.dumps(raw), encoding="utf-8")
-    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
-    loaded = load_backend(tmp_path)
-    assert loaded.source == "backend"
-    assert any("broken.json" in n for n in loaded.notices)
-    run = loaded.runs["poultry"]
-    assert run.run_cost_eur == 0.05
-    assert run.langfuse_trace_ids == {"yield": "abc"}
-    assert run.challenge and run.challenge.stance == "CHALLENGE"
-    assert run.conclusion.decision == "STAGGER"
-    assert adapt_pipeline_result(raw).forecasts == []
+    llm = ScriptedLLM(full_script({"storage": "ACT", "staffing": "WATCH"}, plan))
+    result = run_round(
+        BakeryProvider(as_of, query=query), as_of, llm, forecaster=naive, trace=False, run_id=run_id
+    )
+    return save_json(result, directory)
 
 
-def test_record_decision_appends_jsonl(tmp_path):
-    path = tmp_path / "d" / "decisions.jsonl"
+@pytest.fixture
+def runs_dir(tmp_path, as_of, fake_query) -> Path:
+    write_round(tmp_path, as_of, fake_query)
+    return tmp_path
+
+
+@pytest.fixture
+def run(runs_dir) -> RoundRun:
+    return load_runs(runs_dir).runs["r1"]
+
+
+# -- source ---------------------------------------------------------------------------------
+def test_reads_the_round_the_backend_wrote(run, as_of):
+    assert run.as_of == as_of.isoformat() and run.run_date == "2026-03-11"
+    assert run.plan.decision == "ACT" and run.plan.status == "PENDING_HUMAN"
+    assert set(run.briefs) == {"yield_finance", "quality", "market", "storage", "staffing"}
+    assert run.events_note is not None and run.events_note.events
+    assert [r.item for r in run.plan.recommendations] == ["butter", "flour", "staff"]
+    assert run.label("butter") == "Butter" and run.label("galettes") == "Galettes des rois"
+    assert run.unit("price", "butter") == "€/kg" and run.unit("sales", "galettes") == "units/week"
+    assert run.series("price", "flour") is None  # no flour price in the real data
+    assert {"stock", "usage", "finance"} <= set(run.not_real()) and "price" not in run.not_real()
+
+
+def test_forecasts_are_issued_at_the_decision_instant(run):
+    for s in run.forecasts.series:
+        assert s.issued_at == run.as_of
+        assert s.actuals and len(s.forecast) == run.forecasts.horizon_weeks
+        assert all(a.week_start < s.forecast[0].target_week for a in s.actuals)  # no overlap
+        assert all(p.p10 <= p.p50 <= p.p90 for p in s.forecast)
+
+
+def test_no_fixture_fallback_when_nothing_was_run(tmp_path):
+    loaded = load_runs(tmp_path)
+    assert loaded.runs == {} and loaded.notices == []
+    assert load_runs(tmp_path / "missing").runs == {}
+
+
+def test_newest_decision_first_and_bad_files_are_reported(runs_dir, as_of, fake_query):
+    import pandas as pd
+
+    write_round(runs_dir, as_of - pd.Timedelta(weeks=1), fake_query, run_id="older")
+    (runs_dir / "junk.json").write_text("{not json")
+    (runs_dir / "other.json").write_text(json.dumps({"final": {}}))
+    loaded = load_runs(runs_dir)
+    assert list(loaded.runs) == ["r1", "older"]
+    assert sorted(loaded.notices) == [
+        "Unreadable run skipped: junk.json",
+        "Unreadable run skipped: other.json",
+    ]
+
+
+# -- charts: solid = measured, dashed = forecast ---------------------------------------------
+def test_measured_is_solid_and_forecast_is_dashed(run):
+    series = run.series("sales", "baguettes")
+    fig = forecast_chart(series, "units/week", run.catalog.events_in_horizon)
+    by_name = {t.name: t for t in fig.data if t.name}
+    assert by_name["Measured"].line.dash is None  # solid
+    assert by_name["Forecast (Timestral, P50)"].line.dash == "dash"
+    assert len(by_name["Measured"].x) == 26
+    # The dashed line starts on the last measured point and never goes back in time.
+    assert by_name["Forecast (Timestral, P50)"].x[0] == by_name["Measured"].x[-1]
+    assert week_label(series, 1).startswith("W1 · ")
+
+
+def test_staff_chart_plots_the_facts_sheet(run):
+    weeks = run.facts["staff"]["weeks"]
+    fig = staff_chart(weeks)
+    assert len(fig.data[0].y) == len(weeks) == 8
+    assert fig.data[1].line.dash == "dash"  # hours needed come from the forecast
+
+
+# -- checks on the edited plan ---------------------------------------------------------------
+def lines_of(run, **overrides) -> list[PlanLine]:
+    return [PlanLine(r, **overrides.get(r.item, {})) for r in run.plan.recommendations]
+
+
+def test_recommended_plan_totals(run):
+    check = check_plan(run, lines_of(run))
+    assert check.ok
+    assert check.total_cost_eur == pytest.approx(492.0)
+    assert check.uncosted == 1  # flour has no price
+    assert check.purchases_kg_by_zone == {"cold": 60.0, "dry": 400.0}
+    assert check.staff_hours == 12.0
+
+
+def test_buying_more_than_the_free_storage_warns(run):
+    free = run.facts["zones"]["cold"]["free_kg"]
+    check = check_plan(run, lines_of(run, butter={"quantity": free + 10}))
+    assert any("Cold storage" in w for w in check.warnings)
+    assert check_plan(run, lines_of(run, butter={"kept": False})).ok  # dropping the line clears it
+
+
+def test_cost_scales_with_the_quantity_and_cash_is_checked(run):
+    lines = lines_of(run, butter={"quantity": 120.0})
+    assert lines[0].modified and lines[0].cost_eur == pytest.approx(600.0)
+    cash = run.facts["finance"]["cash_available_eur"]
+    big = lines_of(run, butter={"quantity": 60.0 * (cash / 300.0) * 2})
+    assert any("cash available" in w for w in check_plan(run, big).warnings)
+
+
+# -- decision log ----------------------------------------------------------------------------
+def test_record_decision_appends_jsonl(run, tmp_path):
+    path = tmp_path / "out" / "decisions.jsonl"
+    lines = lines_of(run, flour={"kept": False}, butter={"quantity": 40.0})
     for status in ("APPROVED", "REJECTED"):
         record_decision(
-            scenario="fete",
-            product="poultry",
-            run_date="2026-12-01",
-            recommended_decision="STAGGER",
+            run=run,
+            lines=lines,
             status=status,
-            approved_by="Erwan",
-            note="ok",
-            modified=False,
-            plan={0: 120.0},
-            validators={"storage_cap": True},
-            source="fixtures",
+            approved_by="Test",
+            note="n",
+            warnings=["w"],
             path=path,
         )
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert [r["status"] for r in rows] == ["APPROVED", "REJECTED"]
-    assert rows[0]["approved_by"] == "Erwan"
+    first = rows[0]
+    assert first["run_id"] == "r1" and first["modified"] and first["approved_by"] == "Test"
+    by_item = {ln["item"]: ln for ln in first["lines"]}
+    assert by_item["butter"]["quantity"] == 40.0 and by_item["butter"]["recommended_quantity"] == 60
+    assert by_item["flour"]["kept"] is False and by_item["flour"]["quantity"] == 0.0
+    assert "stock" in first["data_not_real"]
+
+
+# -- the page itself -------------------------------------------------------------------------
+def app_test(directory: Path, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("RATION_RUNS_DIR", str(directory))
+    monkeypatch.setenv("RATION_DECISIONS_PATH", str(tmp_path / "decisions.jsonl"))
+    return AppTest.from_file(str(APP), default_timeout=30).run()
+
+
+def page_text(at) -> str:
+    return " ".join(str(m.value) for m in at.markdown)
+
+
+def test_page_renders_a_round_and_logs_the_approval(runs_dir, monkeypatch, tmp_path):
+    at = app_test(runs_dir, monkeypatch, tmp_path)
+    assert not at.exception and not at.error
+    text = page_text(at)
+    assert "Act now" in text and "The five audits" in text and "Galette season" in text
+    assert "fictional" in text  # the stock is labelled
+    at.button(key="r1_approve").click().run()
+    assert not at.exception and not at.error
+    row = json.loads((tmp_path / "decisions.jsonl").read_text().splitlines()[0])
+    assert row["status"] == "APPROVED" and row["modified"] is False and len(row["lines"]) == 3
+
+
+def test_page_with_no_round_says_so(tmp_path, monkeypatch):
+    at = app_test(tmp_path / "empty", monkeypatch, tmp_path)
+    assert not at.exception and not at.error
+    assert "No round yet." in page_text(at)
+
+
+def test_page_shows_calm_when_the_plan_is_no_action(tmp_path, as_of, fake_query, monkeypatch):
+    write_round(tmp_path, as_of, fake_query, run_id="calm", recs=[], decision="NO_ACTION")
+    at = app_test(tmp_path, monkeypatch, tmp_path)
+    assert not at.exception and not at.error
+    assert "The signal is calm" in page_text(at)
+    assert not [b for b in at.button if b.key == "calm_approve"]

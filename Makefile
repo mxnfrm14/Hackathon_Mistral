@@ -13,7 +13,7 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth forecast test lint backtest check smoke agents test-live ingest-sales ingest-extra build-app-sales round1 clean
+.PHONY: help setup synth forecast test lint backtest check smoke agents test-live ingest-sales ingest-extra build-app-sales round1 ui clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
@@ -24,7 +24,8 @@ help:
 	@echo "make backtest   run the validation slice and write reports/backtest.md"
 	@echo "make check      check that ClickHouse, Langfuse and Mistral answer"
 	@echo "make smoke      run one traced agent through all services (synthetic data)"
-	@echo "make agents     round 2: agents evaluate the Timestral forecasts, planner recommends (AS_OF=YYYY-MM-DD, costs tokens)"
+	@echo "make agents     round 2 on the real data: agents evaluate the Timestral forecasts, planner recommends (costs tokens)"
+	@echo "make ui         dashboard on the rounds in data/runs/ (reads ClickHouse for stock)"
 	@echo "make test-live  run the live end-to-end test (costs a few tokens)"
 	@echo "make ingest-sales  load the real Kaggle bakery sales into ClickHouse"
 	@echo "make ingest-extra  load the extra sales datasets (ddop, Bread Basket, Favorita)"
@@ -57,10 +58,12 @@ check:
 smoke:
 	$(RUN) python -m ration.smoke
 
-# Agent round. PROVIDER=module:Class plugs in the real data; default is the SYNTHETIC fixture.
-AS_OF ?= 2021-12-13
+# Agent round on the real ClickHouse data. AS_OF=YYYY-MM-DD picks the decision date (default:
+# the Monday after the last known sale). FIXTURE=1 runs the SYNTHETIC fixture bakery instead
+# (needs AS_OF); PROVIDER=module:Class plugs in another DataProvider.
 agents:
-	$(RUN) python -m ration.agents.round2 --as-of $(AS_OF) $(if $(PROVIDER),--provider $(PROVIDER))
+	$(RUN) python -m ration.agents.round2 $(if $(AS_OF),--as-of $(AS_OF)) \
+		$(if $(FIXTURE),--fixture) $(if $(PROVIDER),--provider $(PROVIDER)) $(if $(CLICKHOUSE),--clickhouse)
 
 test-live:
 	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py
@@ -75,6 +78,9 @@ ingest-extra:
 
 build-app-sales:
 	$(RUN) python -m ration.synth.app_sales
+
+ui:
+	$(RUN) streamlit run src/ration/ui/app.py --client.showErrorDetails=none
 
 round1:
 	$(RUN) python -m ration.agents.round1 $(if $(AS_OF),--as-of $(AS_OF))

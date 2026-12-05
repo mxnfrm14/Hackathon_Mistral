@@ -11,7 +11,8 @@ from mistralai.client.utils import BackoffStrategy, RetryConfig
 from ration.config import get_settings
 from ration.llm import get_mistral, text
 
-RETRY_STATUS_CODES = ["429", "500", "502", "503", "504"]
+# 520-524 are Cloudflare errors in front of api.mistral.ai; seen live (520, "retryable": true).
+RETRY_STATUS_CODES = ["429", "500", "502", "503", "504", "520", "521", "522", "523", "524"]
 
 
 def default_retry_config() -> RetryConfig:

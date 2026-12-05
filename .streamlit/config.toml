@@ -1,0 +1,15 @@
+# Light theme only: the demo runs on a projector, dark mode is not supported.
+[theme]
+base = "light"
+primaryColor = "#B4532A"
+backgroundColor = "#FBF7F1"
+secondaryBackgroundColor = "#F3ECE1"
+textColor = "#2B2118"
+borderColor = "#E8DFD2"
+baseRadius = "0.75rem"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+headingFont = "Fraunces:https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap"
+showWidgetBorder = true
+
+[client]
+toolbarMode = "minimal"
