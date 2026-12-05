@@ -205,6 +205,6 @@ def call_tool(ctx: Context, name: str, args: dict[str, Any]) -> dict:
         return tool.fn(ctx, **args)
     except LeakageError:
         raise
-    except (TypeError, ValueError, KeyError, ZeroDivisionError) as exc:
+    except Exception as exc:  # any tool failure goes back to the model, never kills the round
         return {"error": f"{type(exc).__name__}: {exc}"}
 

@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS round_forecasts (
   item LowCardinality(String),
   model LowCardinality(String),
   model_size LowCardinality(String),
+  provenance String,  -- JSON: which datasets behind this forecast are real / SYNTHETIC / FICTIONAL
   target_week Date,
   horizon_week UInt8,
   p10 Float64,

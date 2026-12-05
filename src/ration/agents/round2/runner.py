@@ -177,7 +177,13 @@ def run_agent(
         for it in range(1, max_iterations + 1):
             with _span(trace, f"{spec.name}.llm", as_type="generation", model=llm.model,
                        input=messages[-1]) as gen:
-                reply = llm.complete(messages, tools=tools or None)
+                try:
+                    reply = llm.complete(messages, tools=tools or None)
+                except Exception as exc:
+                    if root is not None:
+                        root.update(level="ERROR",
+                                    status_message=f"{type(exc).__name__}: {exc}")
+                    raise
                 if gen is not None:
                     gen.update(
                         output=reply.content or [tc.name for tc in reply.tool_calls],
@@ -194,6 +200,11 @@ def run_agent(
                 for tc in reply.tool_calls:
                     if tc.name not in spec.tools:
                         result = {"error": f"tool {tc.name!r} is not available to {spec.name}"}
+                    elif not isinstance(tc.arguments, dict):
+                        result = {"error": "tool arguments must be a JSON object"}
+                    elif "_unparseable" in tc.arguments:
+                        result = {"error": "your tool arguments were not valid JSON: "
+                                           f"{tc.arguments['_unparseable']!r}"}
                     elif (tc.name == "compute_metric" and spec.metrics
                           and tc.arguments.get("metric") not in spec.metrics):
                         result = {"error": f"metric not in your catalog: {list(spec.metrics)}"}

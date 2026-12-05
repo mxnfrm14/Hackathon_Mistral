@@ -31,7 +31,8 @@ def test_round2_client_uses_the_same_retries_and_timeout(monkeypatch):
         msg = SimpleNamespace(content="hi", tool_calls=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None, model="m")
 
-    monkeypatch.setattr(r2, "get_mistral", lambda: SimpleNamespace(chat=SimpleNamespace(complete=complete)))
+    fake = SimpleNamespace(chat=SimpleNamespace(complete=complete))
+    monkeypatch.setattr(r2, "get_mistral", lambda: fake)
     try:
         r2.MistralLLM(model="m").complete([{"role": "user", "content": "x"}])
     finally:

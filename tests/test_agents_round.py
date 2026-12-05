@@ -392,3 +392,188 @@ def test_failed_specialist_is_reported_not_fatal(provider):
     result = run_round(provider, AS_OF, ScriptedLLM(script), forecaster=naive, trace=False)
     assert "market" in result.errors and "market" not in result.briefs
     assert any("briefs missing" in n for n in result.plan.guard_notes)
+
+
+# -- guards: bounds and robustness added after the 2026-12-05 review ------------------------
+FACTS = {
+    "ingredients": {
+        "butter": {
+            "need_vs_stock": {"need_p50_horizon": 480.0, "to_buy_p90": 120.0},
+            "price_trend": {"last_price_eur": 9.0},
+            "expiry_risk": {"max_weeks_to_buy_ahead": 8},
+        },
+        "cream": {
+            "need_vs_stock": {"need_p50_horizon": 80.0, "to_buy_p90": 90.0},
+            "price_trend": {"last_price_eur": 4.0},
+            "expiry_risk": {"max_weeks_to_buy_ahead": 1},
+        },
+        "flour": {
+            "need_vs_stock": {"need_p50_horizon": 4000.0, "to_buy_p90": 0.0},
+            "price_trend": {"last_price_eur": 0.7},
+            "expiry_risk": {"max_weeks_to_buy_ahead": 25},
+        },
+    },
+    "staff": {"weeks": [{"gap_p90": 0.0}] * 6 + [{"gap_p90": 20.0}, {"gap_p90": 10.0}]},
+    "finance": {"cash_available_eur": 1000.0},
+}
+
+
+def test_calm_briefs_force_no_action_even_when_an_agent_failed():
+    briefs = _briefs()
+    del briefs["market"]
+    out = _guard(_plan(recs=[_rec("flour", 1_000_000)]), briefs)
+    assert out.decision == Decision.NO_ACTION and out.recommendations == []
+
+
+def test_notes_written_by_the_llm_are_dropped():
+    plan = _plan(recs=[_rec()], guard_notes=["All deterministic checks passed."])
+    out = _guard(plan, _briefs(storage="ACT"))
+    assert not any("checks passed" in n for n in out.guard_notes)
+
+
+def test_quantities_are_bounded_by_the_facts_sheet():
+    recs = [
+        _rec("butter", 1_000_000, estimated_cost_eur=9_000_000),
+        _rec("flour", 50),  # stock already covers the P90 need
+        _rec("cream", 0, unit="l"),
+        _rec("staff", 500, kind="STAFFING", unit="h"),
+    ]
+    out = _guard(_plan(recs=recs), _briefs(storage="ACT"), facts=FACTS)
+    by_item = {r.item: r for r in out.recommendations}
+    assert set(by_item) == {"butter", "staff"}
+    assert by_item["butter"].quantity == 120.0
+    assert by_item["butter"].estimated_cost_eur == pytest.approx(1080.0)
+    assert by_item["staff"].quantity == 30.0
+    assert any("above the cash available" in n for n in out.guard_notes)  # 120 kg x 9 EUR
+
+
+def test_staffing_is_removed_when_there_is_no_gap():
+    facts = {**FACTS, "staff": {"weeks": [{"gap_p90": 0.0}] * 8}}
+    out = _guard(
+        _plan(recs=[_rec("staff", 40, kind="STAFFING", unit="h")]),
+        _briefs(staffing="ACT"),
+        facts=facts,
+    )
+    assert out.recommendations == [] and out.decision == Decision.NO_ACTION
+
+
+def test_zone_capacity_is_checked_across_purchases_and_shelf_life_is_flagged():
+    recs = [_rec("butter", 118), _rec("cream", 90, unit="l")]  # 200 kg free in the cold room
+    out = _guard(_plan(recs=recs), _briefs(storage="ACT"), facts=FACTS)
+    assert len(out.recommendations) == 2
+    assert any("exceeds the free cold capacity" in n for n in out.guard_notes)
+    assert any("cream" in n and "shelf life" in n for n in out.guard_notes)
+
+
+def test_blocked_zone_or_label_removes_the_purchase_and_blocked_verdict_is_flagged():
+    ing = {i.name: i for i in FixtureBakeryProvider().ingredients()}
+    briefs = _briefs(market="ACT")
+    briefs["storage"] = AgentBrief.model_validate(
+        brief(
+            "storage",
+            "BLOCKED",
+            findings=[{"item": "Cold", "verdict": "BLOCKED", "note": "cold room is full"}],
+        )
+    )
+    briefs["quality"] = AgentBrief.model_validate(
+        brief(
+            "quality",
+            "WATCH",
+            findings=[{"item": ing["sugar"].label, "verdict": "BLOCKED", "note": "x"}],
+        )
+    )
+    briefs["yield_finance"] = AgentBrief.model_validate(
+        brief(
+            "yield_finance",
+            "BLOCKED",
+            alert="cash exceeded",
+            findings=[{"item": "cash", "verdict": "BLOCKED", "note": "no cash"}],
+        )
+    )
+    recs = [_rec("butter", 10), _rec("sugar", 10), _rec("flour", 10)]
+    out = _guard(_plan(recs=recs), briefs)
+    assert [r.item for r in out.recommendations] == ["flour"]
+    assert any("yield_finance is BLOCKED overall" in n for n in out.guard_notes)
+
+
+# -- forecasts: every series is anchored on the decision week ------------------------------
+class _LaggingPrices(FixtureBakeryProvider):
+    """Prices published three weeks late, like a monthly market line."""
+
+    lag_weeks = 3
+
+    def price_history(self):
+        frame = super().price_history()
+        cutoff = AS_OF - pd.Timedelta(weeks=self.lag_weeks)
+        return frame.loc[frame["issued_at"] <= cutoff]
+
+
+def test_lagging_series_still_starts_on_the_decision_week():
+    asked: dict[int, int] = {}
+
+    def spy(values, steps, covariates):
+        asked[len(values)] = steps
+        assert covariates is not None and len(covariates[0]) == len(values) + steps
+        return naive(values, steps, covariates)
+
+    fs = build_forecasts(VisibleData(_LaggingPrices(), AS_OF), 8, spy)
+    price, usage = fs.get("price", "butter"), fs.get("usage", "butter")
+    assert [p["target_week"] for p in price.points] == [p["target_week"] for p in usage.points]
+    assert price.points[0]["target_week"] == "2021-12-13"
+    assert price.points[0]["lead_weeks"] == 4 and usage.points[0]["lead_weeks"] == 1
+    assert set(asked.values()) == {8, 11}  # the gap weeks are forecast, then dropped
+
+
+def test_stale_series_is_an_error_not_a_misdated_forecast():
+    class Stale(_LaggingPrices):
+        lag_weeks = 20
+
+    fs = build_forecasts(VisibleData(Stale(), AS_OF), 8, naive)
+    assert fs.get("price", "butter") is None
+    assert "stale" in fs.errors["price:butter"]
+    assert fs.get("usage", "butter") is not None
+
+
+# -- pipeline: one failure never loses the round -------------------------------------------
+class _Flaky(ScriptedLLM):
+    def __init__(self, script, broken: str):
+        super().__init__(script)
+        self.broken = broken
+
+    def complete(self, messages, tools=None):
+        if self._agent(messages) == self.broken:
+            raise TimeoutError("mistral timed out")
+        return super().complete(messages, tools)
+
+
+_ACT_PLAN = {
+    "decision": "ACT",
+    "summary": "Prepare galette_season and christmas.",
+    "recommendations": [_rec("butter", 100.0, related_event="galette_season")],
+    "rejected_alternatives": [{"option": "wait", "reason": "price"}],
+}
+
+
+def test_transport_error_in_one_specialist_is_not_fatal(provider):
+    llm = _Flaky(full_script({"storage": "ACT"}, _ACT_PLAN), broken="Market")
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert "TimeoutError" in result.errors["market"]
+    assert set(result.briefs) == set(TITLES) - {"market"}
+    assert result.plan.status == "PENDING_HUMAN"
+
+
+def test_planner_failure_keeps_the_briefs_and_gives_no_action(provider, tmp_path):
+    llm = _Flaky(full_script({"storage": "ACT"}, _ACT_PLAN), broken="Planner")
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False, run_id="t-planner")
+    assert result.plan.decision == Decision.NO_ACTION and result.plan.recommendations == []
+    assert any("planner failed" in n for n in result.plan.guard_notes)
+    payload = json.loads(save_json(result, tmp_path).read_text())
+    assert set(payload["briefs"]) == set(TITLES) and "planner" in payload["errors"]
+
+
+def test_leakage_still_stops_the_round():
+    plan = {**_ACT_PLAN}
+    script = full_script({"storage": "ACT"}, plan)
+    script["Yield & Finance"] = [[("get_finance", {})], brief("yield_finance")]
+    with pytest.raises(LeakageError):
+        run_round(_LeakyProvider(), AS_OF, ScriptedLLM(script), forecaster=naive, trace=False)

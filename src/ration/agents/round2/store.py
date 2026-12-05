@@ -27,6 +27,8 @@ def store_clickhouse(result: RoundResult) -> dict[str, int]:
     from ration import db
 
     db.run_sql_file("sql/010_agent_round.sql")
+    now = pd.Timestamp.now(tz="UTC").to_pydatetime()
+    provenance = json.dumps(result.provenance, ensure_ascii=False)
     fc_rows = [
         {
             "run_id": result.run_id,
@@ -35,6 +37,7 @@ def store_clickhouse(result: RoundResult) -> dict[str, int]:
             "item": s.item,
             "model": s.model,
             "model_size": s.model_size,
+            "provenance": provenance,
             "target_week": date.fromisoformat(p["target_week"]),
             "horizon_week": p["week"],
             "p10": p["p10"],
@@ -44,8 +47,6 @@ def store_clickhouse(result: RoundResult) -> dict[str, int]:
         for s in result.forecasts.series.values()
         for p in s.points
     ]
-    now = pd.Timestamp.now(tz="UTC").to_pydatetime()
-    provenance = json.dumps(result.provenance, ensure_ascii=False)
     out_rows = []
     for name, run in result.runs.items():
         output = result.plan if name == "planner" else run.output
@@ -64,7 +65,36 @@ def store_clickhouse(result: RoundResult) -> dict[str, int]:
                 "provenance": provenance,
             }
         )
+    for name, error in result.errors.items():  # failed agents are part of the record
+        out_rows.append(
+            {
+                "run_id": result.run_id,
+                "created_at": now,
+                "as_of": result.as_of.to_pydatetime(),
+                "agent": name,
+                "status": "ERROR",
+                "output": json.dumps({"error": error}),
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": None,
+                "trace_id": "",
+                "provenance": provenance,
+            }
+        )
+    if "planner" in result.errors:  # the guarded fallback plan is still what the human sees
+        out_rows.append(
+            {
+                **out_rows[-1],
+                "agent": "planner",
+                "status": "PENDING_HUMAN",
+                "output": result.plan.model_dump_json(),
+            }
+        )
+    outputs = pd.DataFrame(out_rows)
+    # keep a missing cost as NULL, never float NaN
+    cost = outputs["cost_usd"]
+    outputs["cost_usd"] = cost.astype(object).where(cost.notna(), None)
     return {
         "round_forecasts": db.insert_df("round_forecasts", pd.DataFrame(fc_rows)),
-        "agent_outputs": db.insert_df("agent_outputs", pd.DataFrame(out_rows)),
+        "agent_outputs": db.insert_df("agent_outputs", outputs),
     }

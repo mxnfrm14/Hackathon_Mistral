@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -22,14 +23,14 @@ import pandas as pd
 from ration.observability import tracing
 
 from . import metrics
-from .data import DataProvider, VisibleData
+from .data import DataProvider, LeakageError, VisibleData
 from .forecasts import HORIZON_WEEKS, ForecastSet, SeriesForecaster, build_forecasts
 from .guards import apply_guards
 from .llm_client import LLMClient
 from .metrics import Context
 from .roles import EVENTS, PLANNER, SPECIALIST_SPECS
 from .runner import AgentError, AgentRun, run_agent
-from .schemas import AgentBrief, BusinessPlan, EventsNote
+from .schemas import AgentBrief, BusinessPlan, Decision, EventsNote
 from .tools import get_event_calendar
 
 
@@ -124,6 +125,14 @@ def _header(ctx: Context) -> str:
     )
 
 
+def _failure(exc: Exception) -> str:
+    """One agent failing (bad answers, API error, timeout) is recorded, never fatal.
+    A leakage error is the exception: it must stop the round."""
+    if isinstance(exc, LeakageError):
+        raise exc
+    return str(exc) if isinstance(exc, AgentError) else f"{type(exc).__name__}: {exc}"
+
+
 def run_round(
     provider: DataProvider,
     as_of: pd.Timestamp | object,
@@ -138,7 +147,18 @@ def run_round(
     run_id = run_id or f"round-{view.as_of:%Y%m%d}-{uuid.uuid4().hex[:8]}"
     if trace is None:
         trace = tracing.enabled()
-    forecasts = build_forecasts(view, horizon_weeks, forecaster)
+    forecast_trace = (
+        tracing.agent_trace(
+            "ration.forecasts",
+            session_id=run_id,
+            input={"as_of": view.as_of.isoformat(), "horizon_weeks": horizon_weeks},
+            tags=["ration", "round2"],
+        )
+        if trace
+        else nullcontext()
+    )
+    with forecast_trace:  # the Timestral calls are spans: they need an active trace
+        forecasts = build_forecasts(view, horizon_weeks, forecaster)
     if not forecasts.series:
         raise RuntimeError(f"no forecast could be produced: {forecasts.errors}")
     ctx = Context(view, forecasts)
@@ -158,8 +178,8 @@ def run_round(
             **common,
         )
         events_note = runs["events"].output
-    except AgentError as exc:
-        errors["events"] = str(exc)
+    except Exception as exc:
+        errors["events"] = _failure(exc)
     note_json = (
         events_note.model_dump_json(indent=1)
         if events_note
@@ -183,8 +203,8 @@ def run_round(
         for name, fut in futures.items():
             try:
                 runs[name] = fut.result()
-            except AgentError as exc:
-                errors[name] = str(exc)
+            except Exception as exc:
+                errors[name] = _failure(exc)
     briefs: dict[str, AgentBrief] = {n: runs[n].output for n in SPECIALIST_SPECS if n in runs}
 
     # 3. planner
@@ -203,30 +223,42 @@ def run_round(
         + json.dumps(facts, ensure_ascii=False, default=str)
         + "\n\nProduce the business plan."
     )
-    runs["planner"] = run_agent(
-        PLANNER,
-        planner_task,
-        llm,
-        ctx,
-        **common,
-        extra_sources=[
-            facts,
-            briefs_payload,
-            events_note.model_dump(mode="json") if events_note else None,
-        ],
-    )
+    try:
+        runs["planner"] = run_agent(
+            PLANNER,
+            planner_task,
+            llm,
+            ctx,
+            **common,
+            extra_sources=[
+                facts,
+                briefs_payload,
+                events_note.model_dump(mode="json") if events_note else None,
+            ],
+        )
+        raw_plan = runs["planner"].output
+    except Exception as exc:  # keep the briefs: the human still gets them, with no plan
+        errors["planner"] = _failure(exc)
+        raw_plan = BusinessPlan(
+            decision=Decision.NO_ACTION,
+            summary="The planner failed, so no recommendation was produced. "
+            "Read the specialist briefs directly.",
+        )
 
     # 4. guards
     horizon_events = [e["event"] for e in get_event_calendar(ctx)["events_in_horizon"]]
     plan = apply_guards(
-        runs["planner"].output,
+        raw_plan,
         briefs,
+        facts=facts,
         ingredients=view.ingredients,
         free_capacity_kg={z: v["free_kg"] for z, v in facts["zones"].items()},
         events_in_horizon=horizon_events,
         events_note=events_note,
     )
-    if runs["planner"].ungrounded_numbers:
+    if "planner" in errors:
+        plan.guard_notes.append(f"planner failed: {errors['planner']}")
+    elif runs["planner"].ungrounded_numbers:
         plan.guard_notes.append(
             f"planner quoted numbers not found in its inputs: {runs['planner'].ungrounded_numbers}"
         )

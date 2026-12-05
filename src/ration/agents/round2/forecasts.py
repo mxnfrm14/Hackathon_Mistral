@@ -10,9 +10,10 @@ Each forecast is stamped with that `issued_at` and the model size.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 import pandas as pd
@@ -31,6 +32,7 @@ from .data import SERIES_KINDS, VisibleData
 
 HORIZON_WEEKS = 8  # brainstorm [Décidé]: 8 weeks maximum
 MIN_HISTORY_WEEKS = 8
+MAX_STALE_WEEKS = 13  # same limit as round 1 (`series.is_stale`)
 
 # (values, horizon, covariates or None) -> {"p10": [...], "p50": [...], "p90": [...]}
 SeriesForecaster = Callable[[list[float | None], int, list[list[float]] | None], dict]
@@ -103,16 +105,35 @@ def _forecast_one(
         raise ValueError(f"only {len(rows)} visible weeks, need {MIN_HISTORY_WEEKS}")
     values = weekly_values(rows)
     first, last = rows["week_start"].iloc[0], rows["week_start"].iloc[-1]
-    covariates = event_covariates(first, len(values), horizon) if use_events else None
-    quantiles = forecaster(values, horizon, covariates)
+    # Week 1 is always the decision week, for every series: data published with a lag (prices,
+    # an incomplete last sales week) is forecast `gap` extra steps and those steps are dropped.
+    # Without this, series would be paired week by week while covering different weeks.
+    decision_day = view.as_of.date()
+    decision_week = decision_day - timedelta(days=decision_day.weekday())
+    gap = max(0, (decision_week - last).days // 7 - 1)
+    if gap > MAX_STALE_WEEKS:
+        raise ValueError(
+            f"stale: last visible week is {last}, more than {MAX_STALE_WEEKS} weeks before "
+            f"the decision week {decision_week}"
+        )
+    steps = gap + horizon
+    covariates = event_covariates(first, len(values), steps) if use_events else None
+    quantiles = forecaster(values, steps, covariates)
+    short = [q for q in ("p10", "p50", "p90") if len(quantiles[q]) < steps]
+    if short:
+        raise ValueError(f"forecaster returned fewer than {steps} steps for {short}")
     points = []
     for h in range(horizon):
-        p10, p50, p90 = (max(0.0, float(quantiles[q][h])) for q in ("p10", "p50", "p90"))
+        raw = [float(quantiles[q][gap + h]) for q in ("p10", "p50", "p90")]
+        if not all(math.isfinite(v) for v in raw):
+            raise ValueError("forecaster returned a non-finite quantile")
+        p10, p50, p90 = (max(0.0, v) for v in raw)
         p10, p90 = min(p10, p50), max(p90, p50)  # keep the band ordered
         points.append(
             {
                 "week": h + 1,
-                "target_week": (last + WEEK * (h + 1)).isoformat(),
+                "lead_weeks": gap + h + 1,  # steps ahead of the last measured week
+                "target_week": (last + WEEK * (gap + h + 1)).isoformat(),
                 "p10": round(p10, 3),
                 "p50": round(p50, 3),
                 "p90": round(p90, 3),
