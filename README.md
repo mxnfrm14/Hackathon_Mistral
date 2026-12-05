@@ -2,7 +2,7 @@
 
 > **Forecast, then prescribe — and know when to stay silent.**
 
-Hackathon Mistral · *Forecast, then prescribe* · team **The Quants & Carrots**
+Hackathon Mistral · *Forecast, then prescribe*
 
 A grocery merchant buying at Rungis or through Metro lives with two fears: paying
 **30 % too much for poultry** because they waited until December, or filling the cold
