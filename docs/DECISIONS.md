@@ -428,3 +428,30 @@ schema `sql/001_sales.sql`). Public download through `kagglehub`, no credentials
 - **Watch out for events:** event products are sparse. `GALETTE 8 PERS` sold 2 units (Jan 2021)
   and none in Jan 2022; `BUCHE 4/6/8PERS` sold 21 units, Dec 2021 only. Event effects will have
   to be read from core products (baguette, viennoiserie) as much as from event items.
+
+## 2026-12-05 — Extra sales datasets in ClickHouse
+
+**Decided** (user request). Three more real datasets, to study patterns the French bakery shows
+poorly (event peaks, weather, promotions). None of them is our bakery: they are analysis
+material, labelled by `source`. Loaded by `make ingest-extra` (`src/ration/ingest/`, schema
+`sql/002_external_sales.sql`). Raw downloads are cached in `data/raw/` (gitignored).
+
+- `chain_bakery_daily` — ddop "bakery" (PyPI `ddop` 0.7.6, sha256 pinned): 35 stores × 3
+  anonymised products, daily, 2016-01-02 → 2019-04-30, 127,575 rows, with holiday, school
+  holiday, rain, temperature and promotion flags. Holidays (6 Jan, 3 Oct, 1 Nov) point to a
+  southern German chain, so times use Europe/Berlin. The source `weekday` column is shifted by
+  one day (2016-01-02, a Saturday, is labelled FRI; Sunday closures fall on "SAT"), so it is
+  dropped: derive weekday from `sale_date`. Christmas is clear: demand ~87 on 18–20 Dec, ~157
+  on 24 Dec, 0 on 25–26. Licence: package is BSD-3 (LICENSE) / MIT (setup.py); the data's own
+  origin and licence are not stated.
+- `basket_transactions` — The Bread Basket (Kaggle `akashdeepkuila/bakery`, Edinburgh):
+  20,507 items, 9,465 transactions, 2016-01-11 → 2017-12-03. No quantity, no price: basket
+  analysis only.
+- `favorita_bakery_daily` + `favorita_holidays` — Corporacion Favorita "Store Sales" (Kaggle
+  competition, read from the Hugging Face mirror `t4tiana/store-sales-time-series-forecasting`
+  at a pinned commit). BREAD/BAKERY family only: 54 Ecuadorian supermarkets, daily,
+  2013-01-01 → 2017-08-15, 90,936 rows; 350 holidays/events. Licence: Kaggle competition data,
+  redistributed by a third party; fine for analysis, do not republish it.
+- `issued_at`: daily rows = local midnight ending the day. Favorita holidays = local midnight
+  starting the holiday (announcement date unknown, so never earlier than the day itself).
+  Bread Basket items = time of sale.
