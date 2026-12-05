@@ -123,6 +123,19 @@ def build_fake_tables(as_of: pd.Timestamp = FAKE_AS_OF) -> dict[str, pd.DataFram
         rows.append((d, "TRADITIONAL BAGUETTE", 200 * mult, 1, origin, "", issued))
         if d.month == 1 and d.day <= 20 or d.month == 12 and d.day >= 20:
             rows.append((d, "GALETTE 8 PERS", 30 * mult, 1, origin, "galette_des_rois", issued))
+    # Future galette rows (huge values): leakage tests on event series must see them if read.
+    for d in pd.date_range(cutoff.normalize() + pd.Timedelta(days=1), "2026-04-30"):
+        rows.append(
+            (
+                d,
+                "GALETTE 8 PERS",
+                30_000_000,
+                1,
+                "simulated",
+                "galette_des_rois",
+                d + pd.Timedelta(days=1),
+            )
+        )
     sales = pd.DataFrame(
         rows, columns=["sale_date", "article", "units", "is_open", "origin", "event", "issued_at"]
     )

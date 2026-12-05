@@ -189,6 +189,8 @@ class BakeryData:
         week = sales["sale_date"] - pd.to_timedelta(sales["sale_date"].dt.day_of_week, unit="D")
         days_known = sales.assign(week_start=week).groupby("week_start")["sale_date"].nunique()
         complete = days_known[days_known >= 7].index
+        if complete.empty:
+            return pd.DataFrame(columns=cols)
         sold = sales[sales["article"].isin(articles) & (sales["article"] != CLOSED_ARTICLE)]
         sold = sold.assign(
             week_start=sold["sale_date"]

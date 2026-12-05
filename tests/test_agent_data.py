@@ -143,3 +143,18 @@ def test_default_as_of_is_monday_after_last_sale(fake_query):
     t = default_as_of(fake_query)
     assert t.tzinfo is not None and t.weekday() == 0 and t.hour == 6
     assert t == pd.Timestamp("2026-07-06 06:00", tz="UTC")  # last fixture sale 2026-06-30 (Tue)
+
+
+def test_weekly_units_no_complete_week_returns_empty_frame(as_of):
+    rows = [
+        (pd.Timestamp("2026-03-02") + pd.Timedelta(days=i), "CROISSANT", 5, 1, "real", "")
+        + (pd.Timestamp("2026-03-03") + pd.Timedelta(days=i),)
+        for i in range(3)
+    ]
+    sales = pd.DataFrame(
+        rows, columns=["sale_date", "article", "units", "is_open", "origin", "event", "issued_at"]
+    )
+    data = BakeryData(as_of, query=lambda sql, params=None: sales.copy())
+    w = data.weekly_units(("CROISSANT",))
+    assert w.empty
+    assert list(w.columns) == ["week_start", "units", "simulated_share"]
