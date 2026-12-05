@@ -140,3 +140,125 @@ a strategy ranking on real prices may differ.
 - No claim that Metro prices or the merchant Excel behave as the generator does.
 - No holding cost beyond waste, no shared cash or capacity across products, no
   demand response to price.
+
+---
+
+## 11. Forecast module — pre-registered definitions (2026-12-05)
+
+Added with the `forecast/` module. Everything below was fixed **before** the
+forecast report was generated, for the same reason as the sections above.
+
+### 11.1 Horizon
+
+Forecasts cover **8 weeks**, h = 1..8, one row per horizon step. A client asked
+for `horizon_weeks = 8` returns exactly 8 rows, ordered by `target_week`. The
+horizon is a parameter with a default, never a hard-coded constant inside a
+model.
+
+### 11.2 The forecast contract
+
+Nine columns, exactly, in this order: `product, variable, issued_at,
+target_week, source, model_size, p10, p50, p90`.
+
+- `source` is one of `timestral`, `persistence`, `seasonal_naive`, `spot`, `stub`.
+  Any other value is rejected, so a renamed model cannot enter the report
+  pretending to be another.
+- `p10 <= p50 <= p90` is enforced on every row, for every model and every
+  method. A transport that emits crossed quantiles is repaired, not trusted.
+- Prices and demands are floored at `POSITIVITY_FLOOR`; a negative price forecast
+  is a bug, not a scenario.
+
+### 11.3 Quantile method
+
+`QUANTILE_METHOD` selects one of two methods, default **`residuals`**:
+
+- **`native`** — the model emits its own quantiles. Used verbatim, and the fact
+  is recorded in `docs/DECISIONS.md`. Only available when the transport actually
+  returns them; otherwise the residuals path runs.
+- **`residuals`** — empirical calibration, and the pre-registered default. For
+  each horizon `h` the error of the median is collected over a rolling-origin
+  backtest, `e_h = y - y_hat(50)`, and every quantile is
+
+  ```
+  P_q(h) = y_hat(50) + F_h^{-1}(q)
+  ```
+
+  where `F_h^{-1}` is the empirical quantile of the errors at that horizon.
+  The **P50 is bias-corrected too**: it is `y_hat(50) + F_h^{-1}(0.5)`, not the
+  raw model output.
+
+The **gaussian `sigma`-only band is forbidden.** Food prices have asymmetric
+tails — a promotion clips the downside, a shortage does not clip the upside — and
+a symmetric band around a median states a symmetry that the data contradicts.
+
+Fallback ladder when a horizon has too few errors (`MIN_RESIDUAL_SAMPLES = 12`):
+the series' own naive h-step errors, then pooled horizons, then a band flagged
+`degraded`. Degradation is visible in the report, never silent.
+
+**Calibration window.** Errors are collected on every week **before the blind
+window** — train and validation together — with a rolling origin every
+`RECALIBRATION_MONTHS = 2`. This is a documented deviation from "validation
+only": a 26-week validation slice with an 8-week horizon yields 2 origins, and
+the 10th percentile of 2 points is the minimum of 2 points, so a validation-only
+calibrator produced zero usable distributions. Widening the fitting window is
+the smallest change that yields a real empirical distribution. **Scoring and
+verdicts remain validation-only**; only the error bank is wider.
+
+### 11.4 Carrying cost
+
+`r = 8 %` per year, simple interest:
+
+```
+carrying_cost = r * sum(kg * price * weeks_held) / 52
+```
+
+`r` is an assumption about the merchant's cost of capital and storage, not a
+measurement. It exists so that "buy early" is not free by construction. Declared
+here before being used in any saving figure.
+
+Saving is reported at three quantiles rather than as one number:
+
+```
+saving(q) = sum(kg * (spot_price - P_q)) - carrying_cost
+```
+
+so the P10 case can be shown to be a loss when it is one.
+
+### 11.5 Price episode
+
+Unchanged from §3: a week whose purchase price is more than **8 %** above its own
+trailing **4-week mean**. The forecast module's job is to make those episodes
+*visible in advance* — a forecast is judged on whether its P50 rises above that
+threshold before the price does, which is the only thing a buyer can act on.
+
+### 11.6 Scoring window and the sealing rule
+
+| Slice | Weeks | Forecast use |
+|---|---|---|
+| train | 0-103 | fitting, and the error bank |
+| validation | 104-129 | **the only slice scored in `reports/forecast_quality.md`** |
+| blind | 130-155 | sealed; metrics refused unless `BLIND=1` |
+
+`BLIND=1` is the only thing that unseals the blind window, and `BLIND=true` (or
+any other spelling) does **not** — the guard accepts the exact string `1`
+because a typo must fail closed.
+
+### 11.7 Verdict of validity
+
+The main model is compared to `seasonal_naive` on pinball loss per product and
+variable, and the result is one of three pre-registered labels:
+
+| Verdict | Condition |
+|---|---|
+| **STRONG** | The main model beats `seasonal_naive` on **every** product × variable series. |
+| **WEAK** | It beats it on **at least one** series but not all. |
+| **NONE** | It beats `seasonal_naive` on **no** series, or does not score at all. |
+
+A tie counts as **not beating**: a model that merely matches a seasonal-naive has
+not earned its complexity. Coverage is reported next to the verdict but is **not**
+part of it — a well-calibrated but inaccurate model must not pass.
+
+**The oracle stub cannot earn a verdict.** `StubForecastClient` reads the
+generator's future and adds noise, so any label it receives describes the noise
+level, not a model. When the stub is the main model the report says so in the
+header and the verdict is not a forecast-quality claim.
