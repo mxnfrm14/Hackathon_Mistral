@@ -12,9 +12,15 @@ API contract, read from the server's /openapi.json and checked by hand on 2026-1
                     "median":    [[h values]],                             one row per series
                     "quantiles": [[[21 values] x h]]}
 
-`null` marks a missing week. A 2D `values` (V, T) is also accepted, but with two equal
-series it returns ONE forecast, so it is not a batch.
-TODO(starter-kit): confirm what the 2D (V, T) form means (covariates?) before using it.
+`null` marks a missing week. Server-side facts (read from /opt/timestral/app.py on the
+API VM, 2026-12-05; `timestral` 1.0.0):
+
+- a 2D `values` (B, T) is a BATCH of independent series, but the API returns only the
+  first one (`out.quantiles[0]`): so we send one series per call;
+- ragged 2D rows raise an uncaught ValueError (HTTP 500);
+- the library supports `known_covariates` (B, C, T + h) and `past_covariates` (B, C, T),
+  e.g. holiday flags, but the API does not expose them yet;
+- `clip_nonnegative=True` by default: forecasts of a non-negative history are clipped at 0.
 
 Anti-leakage: only rows with `issued_at <= decision instant` are sent, through the same
 `visible_rows` filter as the baselines.

@@ -25,8 +25,9 @@
   Contract read from its `/openapi.json` and checked by hand; see `src/ration/forecast/timestral.py`.
 - `TIMESTRAL_BASE_URL` is a comma-separated list tried in order: `http://localhost:8000`
   (same machine once deployed) then `https://timestral.soqabee.fr`.
-- One series per call. The 2D `(V, T)` form returns a single forecast for two series, so it is
-  not a batch; its meaning (covariates?) is unconfirmed and it is not used.
+- One series per call. Confirmed in the server code: a 2D input is a batch of independent
+  series (B, T), and the API returns only the first one. Holiday covariates are supported by
+  the `timestral` library (`known_covariates`) but not exposed by the API yet.
 - Missing weeks are sent as `null`. p10/p50/p90 are read from the 21 served quantile levels.
 - `TimestralForecastClient` implements the same `ForecastClient` contract as the baselines and
   only sends rows with `issued_at <= decision instant` (tested on the payload itself).
