@@ -16,12 +16,13 @@ Usage:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 
-from ration.events import easter_sunday
+from ration.events import EVENT_WINDOWS, easter_sunday, mothers_day_fr
 
 REAL_START = date(2021, 1, 2)
 REAL_END = date(2022, 9, 30)
@@ -153,8 +154,11 @@ def _holiday_eves(years: range) -> set[date]:
     eves = set()
     for y in years:
         easter = easter_sunday(y)
-        for holiday in (easter + timedelta(days=1), easter + timedelta(days=39),
-                        easter + timedelta(days=50)):
+        for holiday in (
+            easter + timedelta(days=1),
+            easter + timedelta(days=39),
+            easter + timedelta(days=50),
+        ):
             eves.add(holiday - timedelta(days=1))
     return eves
 
@@ -177,9 +181,7 @@ def simulated_base(
             frames.append(_closed_rows([target], "simulated"))
             continue
         rows = rows[rows["is_open"] == 1]
-        noise = rng.lognormal(0, DAY_NOISE_SIGMA) * rng.lognormal(
-            0, ARTICLE_NOISE_SIGMA, len(rows)
-        )
+        noise = rng.lognormal(0, DAY_NOISE_SIGMA) * rng.lognormal(0, ARTICLE_NOISE_SIGMA, len(rows))
         if target in eves and analog not in real_eves:
             noise = noise * HOLIDAY_EVE_UPLIFT
         units = np.rint(rows["units"].to_numpy() * noise).astype(int)
@@ -199,3 +201,121 @@ def simulated_base(
         day = day[day["units"] > 0]
         frames.append(day if len(day) else _closed_rows([target], "simulated"))
     return pd.concat(frames, ignore_index=True)[_BASE_COLUMNS]
+
+
+# ---------------------------------------------------------------- event layer
+
+
+@dataclass(frozen=True)
+class EventProduct:
+    article: str
+    event: str  # a key of ration.events.EVENT_WINDOWS
+    price_eur: float  # 2021-2022 price; inflated like the base after REAL_END
+    peak_units: float  # expected units on the event's peak day (assumption)
+
+
+# Volumes are assumptions sized for ~227 tickets/day (the real shop's average).
+EVENT_PRODUCTS: list[EventProduct] = [
+    EventProduct("GALETTE 8 PERS", "galette_season", 16.0, 25),
+    EventProduct("GAL POIRE CHOCO 4P", "galette_season", 8.0, 8),
+    EventProduct("GAL POIRE CHOCO 6P", "galette_season", 12.0, 7),
+    EventProduct("CREPES X6", "chandeleur", 4.5, 30),
+    EventProduct("OEUF CHOCOLAT", "easter", 9.0, 20),
+    EventProduct("NID DE PAQUES", "easter", 6.0, 15),
+    EventProduct("BRIOCHE DE PAQUES", "easter", 7.0, 12),
+    EventProduct("FRAISIER 6P", "mothers_day", 22.0, 15),
+    EventProduct("ENTREMETS 6P", "mothers_day", 24.0, 10),
+    EventProduct("BUCHE 4PERS", "christmas", 14.0, 15),
+    EventProduct("BUCHE 6PERS", "christmas", 21.0, 12),
+    EventProduct("BUCHE 8PERS", "christmas", 28.0, 8),
+    EventProduct("BRIOCHE DE NOEL", "christmas", 6.0, 10),
+    EventProduct("PAIN SURPRISE", "new_year_eve", 35.0, 6),
+    EventProduct("PETITS FOURS X20", "new_year_eve", 18.0, 10),
+]
+EVENT_NOISE_SIGMA = 0.15
+
+
+def _galette(day: date) -> float:
+    if day.month != 1:
+        return 0.0
+    first_weekend_days = [
+        d for d in (date(day.year, 1, n) for n in range(1, 15)) if d.weekday() >= 5
+    ][:4]  # the first two Saturdays and Sundays
+    if day.day == 6 or day in first_weekend_days:
+        return 1.0
+    if day.day <= 5:
+        return 0.5
+    return 0.5 - 0.35 * (day.day - 7) / (31 - 7)
+
+
+def _chandeleur(day: date) -> float:
+    start = date(day.year, 1, 30)
+    gap = (day - date(day.year, 2, 2)).days
+    if not start <= day <= date(day.year, 2, 4):
+        return 0.0
+    return {0: 1.0, -1: 0.4, 1: 0.4}.get(gap, 0.15)
+
+
+def _easter(day: date) -> float:
+    gap = (easter_sunday(day.year) - day).days  # 0 = Sunday, 6 = Monday of holy week
+    return {6: 0.3, 5: 0.3, 4: 0.3, 3: 0.3, 2: 0.6, 1: 1.0, 0: 0.8}.get(gap, 0.0)
+
+
+def _mothers_day(day: date) -> float:
+    gap = (mothers_day_fr(day.year) - day).days
+    return {3: 0.2, 2: 0.4, 1: 0.8, 0: 1.0}.get(gap, 0.0)
+
+
+def _christmas(day: date) -> float:
+    if day.month != 12 or not 18 <= day.day <= 24:
+        return 0.0
+    return 1.0 if day.day == 24 else 0.1 + 0.08 * (day.day - 18)
+
+
+def _new_year_eve(day: date) -> float:
+    return {29: 0.2, 30: 0.5, 31: 1.0}.get(day.day, 0.0) if day.month == 12 else 0.0
+
+
+_PROFILES = {
+    "galette_season": _galette,
+    "chandeleur": _chandeleur,
+    "easter": _easter,
+    "mothers_day": _mothers_day,
+    "christmas": _christmas,
+    "new_year_eve": _new_year_eve,
+}
+assert set(_PROFILES) <= set(EVENT_WINDOWS), "event names must match ration.events"
+
+
+def event_profile(event: str, day: date) -> float:
+    """Share of the peak volume sold on ``day`` (0 outside the event window, 1 on the peak)."""
+    return _PROFILES[event](day)
+
+
+def event_layer(base: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+    """Event-product rows for the open days of ``base``, skipping (day, article) already there."""
+    open_days = sorted(set(base.loc[base["is_open"] == 1, "sale_date"]))
+    existing = set(zip(base["sale_date"], base["article"], strict=True))
+    rows = []
+    for day in open_days:
+        for p in EVENT_PRODUCTS:
+            share = event_profile(p.event, day)
+            if share <= 0 or (day, p.article) in existing:
+                continue
+            units = int(np.rint(p.peak_units * share * rng.lognormal(0, EVENT_NOISE_SIGMA)))
+            if units <= 0:
+                continue
+            price = round(p.price_eur * price_factor(day), 2)
+            rows.append(
+                {
+                    "sale_date": day,
+                    "article": p.article,
+                    "units": units,
+                    "unit_price_eur": price,
+                    "revenue_eur": round(units * price, 2),
+                    "is_open": 1,
+                    "origin": "simulated",
+                    "event": p.event,
+                }
+            )
+    return pd.DataFrame(rows, columns=_BASE_COLUMNS)

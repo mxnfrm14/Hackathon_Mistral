@@ -68,6 +68,7 @@ def test_real_base_marks_closed_days():
 
 # ---------------------------------------------------------------- Task 2: analog replay
 
+
 def _doy_gap(a: date, b: date) -> int:
     g = abs(a.timetuple().tm_yday - b.timetuple().tm_yday)
     return min(g, 365 - g)
@@ -143,3 +144,72 @@ def test_simulated_base_reproducible():
     a = aps.simulated_base(real, date(2025, 10, 1), date(2025, 10, 31), np.random.default_rng(42))
     b = aps.simulated_base(real, date(2025, 10, 1), date(2025, 10, 31), np.random.default_rng(42))
     pd.testing.assert_frame_equal(a, b)
+
+
+# ---------------------------------------------------------------- Task 3: event layer
+
+
+def _open_base(start: date, end: date) -> pd.DataFrame:
+    days = [d.date() for d in pd.date_range(start, end)]
+    return pd.DataFrame(
+        {
+            "sale_date": days,
+            "article": "BAGUETTE",
+            "units": 300,
+            "unit_price_eur": 0.90,
+            "revenue_eur": 270.0,
+            "is_open": 1,
+            "origin": "real",
+            "event": "",
+        }
+    )
+
+
+def test_event_products_only_in_window():
+    layer = aps.event_layer(
+        _open_base(date(2023, 1, 1), date(2023, 12, 31)), np.random.default_rng(1)
+    )
+    assert len(layer) > 0
+    for row in layer.itertuples():
+        assert aps.event_profile(row.event, row.sale_date) > 0
+    assert (layer["origin"] == "simulated").all()
+
+
+def test_epiphany_is_galette_peak():
+    assert aps.event_profile("galette_season", date(2025, 1, 6)) == 1.0
+    assert aps.event_profile("galette_season", date(2025, 1, 6)) > aps.event_profile(
+        "galette_season", date(2025, 1, 20)
+    )
+    assert aps.event_profile("chandeleur", date(2025, 2, 2)) == 1.0
+    assert aps.event_profile("christmas", date(2025, 12, 24)) == 1.0
+    assert aps.event_profile("christmas", date(2025, 12, 26)) == 0.0
+
+
+def test_event_layer_skips_existing_rows():
+    base = _open_base(date(2021, 1, 2), date(2021, 1, 31))
+    real_galette = base.iloc[[7]].assign(article="GALETTE 8 PERS", units=2)  # 2021-01-09
+    layer = aps.event_layer(pd.concat([base, real_galette]), np.random.default_rng(1))
+    hit = layer[(layer["sale_date"] == date(2021, 1, 9)) & (layer["article"] == "GALETTE 8 PERS")]
+    assert hit.empty
+
+
+def test_no_event_sales_on_closed_day():
+    base = _open_base(date(2025, 1, 25), date(2025, 2, 10))
+    base.loc[base["sale_date"] == date(2025, 2, 2), ["article", "units", "is_open"]] = [
+        aps.CLOSED,
+        0,
+        0,
+    ]
+    layer = aps.event_layer(base, np.random.default_rng(1))
+    assert (layer["sale_date"] != date(2025, 2, 2)).all()
+
+
+def test_every_year_has_every_event():
+    layer = aps.event_layer(_open_base(aps.REAL_START, aps.SIM_END), np.random.default_rng(1))
+    years = pd.to_datetime(layer["sale_date"]).dt.year
+    seen = set(zip(years, layer["event"], strict=True))
+    for y in range(2021, 2027):
+        for event in ("galette_season", "chandeleur", "easter", "mothers_day"):
+            assert (y, event) in seen, (y, event)
+        if y < 2026:
+            assert (y, "christmas") in seen and (y, "new_year_eve") in seen
