@@ -24,7 +24,8 @@ def test_shelf_life_keys_are_ingredients():
 
 def test_every_recipe_has_source():
     for article in b.RECIPES:
-        assert b.SOURCES[f"recipe:{article}"].startswith("http"), article
+        src = b.SOURCES[f"recipe:{article}"]
+        assert src.startswith("http") or src == b.ESTIMATE, article
 
 
 def test_fictional_tables_cover_ingredients():
@@ -45,3 +46,13 @@ def test_groups_are_mapped():
     for name in ("galettes", "buches", "viennoiseries", "baguettes", "crepes", "easter"):
         assert b.ARTICLE_GROUPS[name]
         assert all(a in b.RECIPES for a in b.ARTICLE_GROUPS[name])
+
+
+def test_buche_and_far_quantities_plausible():
+    assert 60 <= b.RECIPES["BUCHE 4PERS"]["flour"] <= 120
+    assert b.RECIPES["BUCHE 8PERS"]["flour"] <= 200
+    assert b.RECIPES["GRAND FAR BRETON"]["flour"] <= 300
+
+
+def test_bake_minutes_marked_unsourced():
+    assert all(b.SOURCES[f"bake_minutes:{a}"] == b.BAKE_MINUTES_SOURCE for a in b.BAKE_MINUTES)

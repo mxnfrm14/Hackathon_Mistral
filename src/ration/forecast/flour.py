@@ -116,21 +116,14 @@ class PromoCalendar:
         frame = window.assign(iso_week=iso.to_numpy())
         grouped = frame.groupby("iso_week", sort=True)
 
-        probability = {
-            int(week): float(group["is_promo"].mean())
-            for week, group in grouped
-        }
+        probability = {int(week): float(group["is_promo"].mean()) for week, group in grouped}
         depth = {}
         for week, group in grouped:
             promoted = group.loc[group["is_promo"], "depth"]
-            depth[int(week)] = (
-                float(promoted.mean()) if not promoted.empty else fallback_depth
-            )
+            depth[int(week)] = float(promoted.mean()) if not promoted.empty else fallback_depth
 
         promoted_all = window.loc[window["is_promo"], "depth"]
-        default = (
-            float(promoted_all.mean()) if not promoted_all.empty else fallback_depth
-        )
+        default = float(promoted_all.mean()) if not promoted_all.empty else fallback_depth
         return cls(
             probability=probability,
             depth=depth,
@@ -225,18 +218,12 @@ def read_promo_log(path: Path | str) -> pd.DataFrame:
         raw = pd.read_parquet(path)
     else:
         raise ValueError(
-            f"unsupported promotion log format {path.suffix!r}; "
-            "export it as .csv or .parquet"
+            f"unsupported promotion log format {path.suffix!r}; export it as .csv or .parquet"
         )
 
     if PROMO_WEEK_COLUMN not in raw.columns:
-        raise ValueError(
-            f"{path.name}: missing {PROMO_WEEK_COLUMN!r}; "
-            f"found {list(raw.columns)}"
-        )
-    depth_column = next(
-        (column for column in PROMO_DEPTH_COLUMNS if column in raw.columns), None
-    )
+        raise ValueError(f"{path.name}: missing {PROMO_WEEK_COLUMN!r}; found {list(raw.columns)}")
+    depth_column = next((column for column in PROMO_DEPTH_COLUMNS if column in raw.columns), None)
     if depth_column is None:
         raise ValueError(
             f"{path.name}: needs one of {PROMO_DEPTH_COLUMNS}; found {list(raw.columns)}"
@@ -277,9 +264,7 @@ def base_price_history(
     client fitting on this frame sees ``p_base`` and not the dips. Every other
     column, and every other product, is passed through untouched.
     """
-    flags = detect_promos(
-        history, product, threshold=threshold, trailing_weeks=trailing_weeks
-    )
+    flags = detect_promos(history, product, threshold=threshold, trailing_weeks=trailing_weeks)
 
     out = history.copy()
     mask = (out["product"] == product) & out["week_start"].isin(
@@ -353,9 +338,7 @@ class FlourRegimeClient:
             if self.promo_path is not None and Path(self.promo_path).exists():
                 self.known_promos = read_promo_log(self.promo_path)
             else:
-                self.known_promos = pd.DataFrame(
-                    {"week_start": [], "discount": []}
-                )
+                self.known_promos = pd.DataFrame({"week_start": [], "discount": []})
         return self.known_promos
 
     def expected_depth(self, week: object, as_of: object | None = None) -> float:
@@ -378,9 +361,7 @@ class FlourRegimeClient:
         check_horizon(horizon_weeks)
         if product != self.product or variable != PRICE:
             # Fruit, vegetables, and flour's demand stay on the direct path.
-            return self.base_client.forecast(
-                product, variable, issued_at, horizon_weeks
-            )
+            return self.base_client.forecast(product, variable, issued_at, horizon_weeks)
 
         as_of = as_utc(issued_at)
         frame = self.base_client.forecast(product, variable, as_of, horizon_weeks)

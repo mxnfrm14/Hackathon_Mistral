@@ -65,11 +65,7 @@ class StubForecastClient:
 
     def sigma_at(self, horizon_weeks: int) -> float:
         """Noise at horizon ``h``: the base, scaled by the square root of h."""
-        base = (
-            self.noise_log_sigma
-            if self.noise_log_sigma is not None
-            else BASE_NOISE_LOG_SIGMA
-        )
+        base = self.noise_log_sigma if self.noise_log_sigma is not None else BASE_NOISE_LOG_SIGMA
         return float(base * np.sqrt(horizon_weeks))
 
     def forecast(

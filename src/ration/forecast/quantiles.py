@@ -72,9 +72,7 @@ def quantile_method(explicit: str | None = None) -> str:
     method = explicit or os.environ.get("QUANTILE_METHOD") or DEFAULT_METHOD
     method = method.strip().lower()
     if method not in METHODS:
-        raise ValueError(
-            f"unknown QUANTILE_METHOD {method!r}, expected one of {METHODS}"
-        )
+        raise ValueError(f"unknown QUANTILE_METHOD {method!r}, expected one of {METHODS}")
     return method
 
 
@@ -127,10 +125,7 @@ class ResidualCalibrator:
         errors: dict[tuple[str, str, int], np.ndarray] = {}
         grouped = scored.groupby(["product", "variable", "horizon_weeks"], sort=True)
         for (product, variable, horizon), group in grouped:
-            residual = (
-                group["actual"].to_numpy(dtype=float)
-                - group["p50"].to_numpy(dtype=float)
-            )
+            residual = group["actual"].to_numpy(dtype=float) - group["p50"].to_numpy(dtype=float)
             residual = residual[np.isfinite(residual)]
             if residual.size < min_samples:
                 continue
@@ -233,9 +228,7 @@ def apply_offsets(centre: np.ndarray, offsets: list[CalibratedBand]) -> pd.DataF
     """Add per-row residual offsets to a median, returning a valid band."""
     centre = np.asarray(centre, dtype=float)
     if len(offsets) != centre.size:
-        raise ValueError(
-            f"got {len(offsets)} offsets for {centre.size} forecast rows"
-        )
+        raise ValueError(f"got {len(offsets)} offsets for {centre.size} forecast rows")
     lower = np.array([offset.p10 for offset in offsets], dtype=float)
     middle = np.array([offset.p50 for offset in offsets], dtype=float)
     upper = np.array([offset.p90 for offset in offsets], dtype=float)

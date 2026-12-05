@@ -149,9 +149,7 @@ def _load_rung(name: str) -> tuple[pd.DataFrame, HistorySource] | None:
         return _from_csv(DATA_DIR / "market.csv")
     if name == "generator":
         return _from_generator()
-    raise ValueError(
-        f"unknown history source {name!r}, expected 'backtest', 'csv' or 'generator'"
-    )
+    raise ValueError(f"unknown history source {name!r}, expected 'backtest', 'csv' or 'generator'")
 
 
 def week_grid(history: pd.DataFrame, product: str) -> list:

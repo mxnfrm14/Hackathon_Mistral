@@ -524,8 +524,13 @@ recipes (URLs in `SOURCES`), not this bakery's recipes; stock, capacity and rost
   source URLs; accuracy is approximate on purpose.
 - Not mapped (reported as unmapped share by tools): CAFE OU EAU, BOISSON 33CL, TRAITEUR, SUCETTE.
   Chocolate is not a tracked ingredient (OEUF CHOCOLAT keeps only dairy/sugar share).
-- Bake minutes per unit are generic guesses (0.9 min baguette, 1.6 croissant, 18 galette).
-- Shelf life (days): flour 180, butter 60, eggs 28, sugar 730, milk 7 (university extension guides).
+- Bake minutes per unit are unsourced estimates (0.9 min baguette, 1.6 croissant, 18 galette);
+  `SOURCES["bake_minutes:*"]` says so. Where no matching public page was found the recipe source
+  is `estimate (no matching source)` (cookies, financier, petits fours, entremets, fraisier,
+  sandwiches, chocolate egg). Bûches are sized per person (4 pers: 80 g flour, 160 g eggs,
+  100 g butter), far breton 250 g flour; buttercream butter and brioche butter are estimates.
+- Shelf life (days): flour 180, butter 45, eggs 28, sugar 540, milk 7 (food.unl.edu/food-storage,
+  all five figures checked on the page).
 - Fictional: 4 bakers (35-39 h/week, summer leave weeks), max 6 h overtime per baker-week,
   temp staff 16 EUR/h; initial stock flour 700 kg, butter 80, eggs 40, sugar 120, milk 50;
   capacities 1500/200/120/300/150 kg.

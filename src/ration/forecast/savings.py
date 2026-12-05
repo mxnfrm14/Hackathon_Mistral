@@ -121,9 +121,7 @@ def expected_saving(
     savings = []
     for quantile_column in ("p10", "p50", "p90"):
         if quantile_column not in forecasts.columns:
-            raise ValueError(
-                f"forecasts missing {quantile_column!r}; expected p10, p50 and p90"
-            )
+            raise ValueError(f"forecasts missing {quantile_column!r}; expected p10, p50 and p90")
         quantile_prices = forecasts[quantile_column].to_numpy(dtype=float)
         gross = 0.0
         for week, kg in plan:

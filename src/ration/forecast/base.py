@@ -274,8 +274,7 @@ def enforce_band(p10: np.ndarray, p50: np.ndarray, p90: np.ndarray) -> pd.DataFr
     p90 = np.asarray(p90, dtype=float)
     if not (p10.shape == p50.shape == p90.shape):
         raise ValueError(
-            f"quantile arrays must have the same shape, got {p10.shape}, "
-            f"{p50.shape}, {p90.shape}"
+            f"quantile arrays must have the same shape, got {p10.shape}, {p50.shape}, {p90.shape}"
         )
 
     stacked = np.sort(np.vstack([p10, p50, p90]), axis=0)
@@ -351,9 +350,7 @@ def validate_forecast_frame(frame: pd.DataFrame, horizon_weeks: int) -> pd.DataF
     if missing_core:
         raise ValueError(f"forecast frame missing columns {missing_core}")
     if len(frame) != horizon_weeks:
-        raise ValueError(
-            f"forecast frame has {len(frame)} rows, expected {horizon_weeks}"
-        )
+        raise ValueError(f"forecast frame has {len(frame)} rows, expected {horizon_weeks}")
 
     present = [c for c in FORECAST_COLUMNS if c in frame.columns]
     out = frame.loc[:, present].copy()
@@ -396,9 +393,7 @@ def validate_forecast_frame(frame: pd.DataFrame, horizon_weeks: int) -> pd.DataF
     # and the team's Timestral client forecasts from the last week it has seen.
     if "issued_at" in out:
         decision_days = out["issued_at"].dt.date
-        week_starts = [
-            day - timedelta(days=day.weekday()) for day in decision_days
-        ]
+        week_starts = [day - timedelta(days=day.weekday()) for day in decision_days]
         if any(target < start for target, start in zip(targets, week_starts, strict=True)):
             raise ValueError(
                 "forecast target weeks must not precede the decision week; "

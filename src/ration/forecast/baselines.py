@@ -49,9 +49,7 @@ def _offsets(
     band rather than a gaussian one.
     """
     return [
-        calibrator.band(
-            product, variable, step, fallback=naive_offsets(values, step)
-        )
+        calibrator.band(product, variable, step, fallback=naive_offsets(values, step))
         for step in range(1, horizon_weeks + 1)
     ]
 
@@ -112,9 +110,7 @@ class PersistenceClient:
         values = rows["value"].to_numpy(dtype=float)
 
         last_value = float(values[-1])
-        sigma = np.array(
-            [log_sigma(values, step) for step in range(1, horizon_weeks + 1)]
-        )
+        sigma = np.array([log_sigma(values, step) for step in range(1, horizon_weeks + 1)])
         weeks = target_weeks(rows["week_start"].iloc[-1], horizon_weeks)
         return _finish(
             weeks,
@@ -172,9 +168,7 @@ class SeasonalNaiveClient:
                 )
             centres.append(float(known[reference]))
 
-        sigma = np.array(
-            [log_sigma(values, step) for step in range(1, horizon_weeks + 1)]
-        )
+        sigma = np.array([log_sigma(values, step) for step in range(1, horizon_weeks + 1)])
         return _finish(
             weeks,
             np.array(centres),
@@ -231,9 +225,7 @@ class SpotClient:
 
         # A spot view has no error model of its own, so the band comes from the
         # series' volatility and, under the default method, its measured errors.
-        sigma = np.array(
-            [log_sigma(values, step) for step in range(1, horizon_weeks + 1)]
-        )
+        sigma = np.array([log_sigma(values, step) for step in range(1, horizon_weeks + 1)])
         return _finish(
             weeks,
             centre,
@@ -264,9 +256,7 @@ class SpotClient:
             window = rows
 
         iso_weeks = pd.to_datetime(window["week_start"]).dt.isocalendar().week
-        by_week = window.assign(iso_week=iso_weeks.to_numpy()).groupby("iso_week")[
-            "value"
-        ].mean()
+        by_week = window.assign(iso_week=iso_weeks.to_numpy()).groupby("iso_week")["value"].mean()
 
         overall = float(window["value"].mean())
         centre = []

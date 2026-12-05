@@ -123,9 +123,7 @@ def week_of_slice(weeks: list, name: str) -> tuple[object, object] | tuple[None,
     return weeks[start], weeks[min(stop, len(weeks)) - 1]
 
 
-def pinball_total(
-    actual: np.ndarray, p10: np.ndarray, p50: np.ndarray, p90: np.ndarray
-) -> float:
+def pinball_total(actual: np.ndarray, p10: np.ndarray, p50: np.ndarray, p90: np.ndarray) -> float:
     """Sum of the pinball losses at q = 0.1, 0.5, 0.9.
 
     The single number to rank models on. Summing rather than averaging keeps it a

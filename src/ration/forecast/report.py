@@ -82,9 +82,7 @@ def _issued_at_by_week(history: pd.DataFrame, product: str) -> dict:
     return dict(zip(rows["week_start"], rows["issued_at"], strict=True))
 
 
-def _validation_origins(
-    history: pd.DataFrame, product: str, horizon_weeks: int
-) -> list:
+def _validation_origins(history: pd.DataFrame, product: str, horizon_weeks: int) -> list:
     """Rolling-origin decision instants used to *score* on validation.
 
     A cutoff every two months, and never so late that the horizon would run past
@@ -105,9 +103,7 @@ def _validation_origins(
     return [pd.Timestamp(issued_at[week]) for week in rolling_origins(weeks[start:usable_stop])]
 
 
-def _calibration_origins(
-    history: pd.DataFrame, product: str, horizon_weeks: int
-) -> list:
+def _calibration_origins(history: pd.DataFrame, product: str, horizon_weeks: int) -> list:
     """Decision instants whose residuals fit the quantile calibration.
 
     Wider than the scoring window on purpose. A 26-week validation slice with an
@@ -264,9 +260,7 @@ def _latest_forecast(
     for product in products:
         issued_at = _latest_issued_at(history, product, horizon_weeks)
         for variable in ("demand_kg", "purchase_price_eur"):
-            frames.append(
-                main.forecast(product, variable, issued_at, horizon_weeks)
-            )
+            frames.append(main.forecast(product, variable, issued_at, horizon_weeks))
     return pd.concat(frames, ignore_index=True).loc[:, list(FORECAST_COLUMNS)]
 
 
@@ -425,9 +419,7 @@ def render(run_result: ForecastRun, horizon_weeks: int = HORIZON_WEEKS) -> str:
         f"tabulated here; every model × horizon pair is in `{PER_HORIZON_CSV_NAME}`."
     )
     lines.append("")
-    shown = per_horizon.loc[
-        per_horizon["model"].isin([main_name, REFERENCE_MODEL])
-    ]
+    shown = per_horizon.loc[per_horizon["model"].isin([main_name, REFERENCE_MODEL])]
     horizon_table = pd.DataFrame(
         {
             "Product": shown["product"],
@@ -535,9 +527,7 @@ def _calibration_size(calibrators: dict[str, ResidualCalibrator]) -> int:
 def _main_name(scored: pd.DataFrame) -> str:
     """The model named as the main one: everything that is not a baseline or stub."""
     known = {"persistence", "seasonal_naive", "spot", "stub"}
-    candidates = [
-        str(model) for model in scored["model"].unique() if str(model) not in known
-    ]
+    candidates = [str(model) for model in scored["model"].unique() if str(model) not in known]
     if not candidates:
         return "stub"
     return sorted(candidates)[0]

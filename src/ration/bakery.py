@@ -1,7 +1,8 @@
 """Generic bakery assumption tables (recipes, bake time, shelf life) and fictional stock/roster.
 
-Recipe, bake-minute and shelf-life values are ASSUMPTIONS taken from public generic recipes
-(see SOURCES), not this bakery's real recipes. Stock, capacity and roster are FICTIONAL.
+Recipe and shelf-life values are ASSUMPTIONS taken from public generic pages (see SOURCES; some
+are marked as estimates). Bake minutes are unsourced estimates. Stock, capacity and roster are
+FICTIONAL.
 """
 
 INGREDIENTS: tuple[str, ...] = ("flour", "butter", "eggs", "sugar", "milk")
@@ -9,6 +10,7 @@ INGREDIENTS: tuple[str, ...] = ("flour", "butter", "eggs", "sugar", "milk")
 ASSUMPTION_NOTE = (
     "Assumption: generic public recipe values (grams per unit sold), not this bakery's recipes."
 )
+BAKE_MINUTES_NOTE = "Bake minutes per unit are unsourced estimates, not measured."
 FICTIONAL_NOTE = "Fictional: invented for the demo (stock, capacity, staff roster), not measured."
 
 # --- Sources (public pages) -------------------------------------------------------------
@@ -24,18 +26,26 @@ _U_CHOUX2 = (
     "https://www.hotellerie-restauration.ac-versailles.fr/IMG/pdf/La_pate_a_choux-_F_Cecconi.pdf"
 )
 _U_FEUILLETEE = "https://cuisinedaubery.com/recipe/recette-pate-feuilletee-levee"
-_U_BRIOCHE = (
-    "https://patissland.fr/en/blogs/blog-de-recettes-patissland/recette-des-croissants-maison"
+_U_BRIOCHE = "https://dubocalalassiette.fr/blog/recette-brioche-pur-beurre-moelleuse/"
+_U_TARTELETTE = (
+    "https://www.demotivateur.fr/food/recette/tartelette-a-la-framboise-et-creme-patissiere-1847"
 )
-_U_STORAGE = "https://hgic.clemson.edu/factsheet/food-storage/"
-_U_STORAGE2 = "https://pubs.nmsu.edu/_e/E118/"
-_U_CHOUX_FALLBACK = "https://meilleurduchef.com/fr/recette/pate-choux.html"
+_U_FLAN = "https://www.meilleurduchef.com/fr/recette/flan-patissier.html"
+_U_CREPES = "https://meilleurduchef.com/fr/recette/pate-crepes.html"
+_U_BUCHE = "https://www.demotivateur.fr/food/recette/buche-de-noel-au-chocolat-facile-2135"
+_U_FAR = "https://fr.aleteia.org/2017/06/20/le-far-breton-aux-pruneaux/"
+_U_STORAGE = "https://food.unl.edu/food-storage"
+_U_CHOUX = "https://webtv.hotellerie-restauration.ac-versailles.fr/IMG/pdf/12-pa_te_a_choux.pdf"
+_U_FEUILLETEE = "https://cuisinedaubery.com/recipe/recette-pate-feuilletee-levee"
+# Honest marker where no matching public page was found (value is a rough estimate).
+ESTIMATE = "estimate (no matching source)"
+BAKE_MINUTES_SOURCE = "estimate: no public source"
 
-# --- Recipe archetypes: grams of ingredient per unit sold (eggs at 60 g each) ------------
-# Each article maps to (archetype, per-unit scale). Archetype values are for one reference unit.
+# --- Recipe archetypes: grams of ingredient per reference unit (eggs at 60 g each) -------
+# Each article maps to (archetype, scale). Reference unit: one baguette / piece / person.
 _ARCHETYPES: dict[str, tuple[dict[str, float], float, str]] = {
-    # name: (grams per reference unit, baker minutes per reference unit, source url)
-    "baguette": ({"flour": 180, "milk": 0, "butter": 0, "eggs": 0, "sugar": 0}, 0.9, _U_BAGUETTE),
+    # name: (grams per reference unit, baker minutes per reference unit, source)
+    "baguette": ({"flour": 180, "butter": 0, "eggs": 0, "sugar": 0, "milk": 0}, 0.9, _U_BAGUETTE),
     "bread": ({"flour": 160, "butter": 0, "eggs": 0, "sugar": 0, "milk": 0}, 1.0, _U_BAGUETTE_LAW),
     "boule": ({"flour": 200, "butter": 0, "eggs": 0, "sugar": 0, "milk": 0}, 1.3, _U_BAGUETTE),
     "croissant": ({"flour": 45, "butter": 25, "eggs": 3, "sugar": 5, "milk": 8}, 1.6, _U_CROISSANT),
@@ -44,28 +54,27 @@ _ARCHETYPES: dict[str, tuple[dict[str, float], float, str]] = {
         1.8,
         _U_CROISSANT10,
     ),
-    "brioche": ({"flour": 55, "butter": 25, "eggs": 15, "sugar": 10, "milk": 10}, 1.5, _U_BRIOCHE),
+    # ~70 g brioche: 500 g flour, 100 g sugar, 2 eggs, 130 ml milk make 8; butter is an estimate.
+    "brioche": ({"flour": 60, "butter": 25, "eggs": 15, "sugar": 12, "milk": 16}, 1.5, _U_BRIOCHE),
     "feuillete": (
         {"flour": 55, "butter": 35, "eggs": 6, "sugar": 10, "milk": 0},
         2.0,
         _U_FEUILLETEE,
     ),
     "choux": ({"flour": 25, "butter": 20, "eggs": 45, "sugar": 25, "milk": 40}, 2.5, _U_CHOUX),
+    # one tartelette: shell (flour, butter) + 1/6 of a 50 cl pastry cream (milk, yolks, sugar)
     "tartelette": (
-        {"flour": 40, "butter": 30, "eggs": 30, "sugar": 30, "milk": 20},
+        {"flour": 40, "butter": 20, "eggs": 15, "sugar": 20, "milk": 80},
         2.2,
-        _U_CHOUX2,
+        _U_TARTELETTE,
     ),
-    "cookie": (
-        {"flour": 25, "butter": 20, "eggs": 8, "sugar": 25, "milk": 0},
-        0.8,
-        _U_CHOUX_FALLBACK,
-    ),
-    "cake": (
-        {"flour": 300, "butter": 220, "eggs": 180, "sugar": 250, "milk": 100},
-        14.0,
-        _U_CHOUX_FALLBACK,
-    ),
+    "cookie": ({"flour": 16, "butter": 10, "eggs": 5, "sugar": 11, "milk": 0}, 0.8, ESTIMATE),
+    # per person: genoise (flour/eggs/sugar from a 6-serving roll) + estimated buttercream
+    "buche": ({"flour": 20, "butter": 25, "eggs": 40, "sugar": 35, "milk": 10}, 3.0, _U_BUCHE),
+    # per person: sponge + cream filling (rough estimate for entremets / fraisier)
+    "entremets": ({"flour": 20, "butter": 25, "eggs": 35, "sugar": 40, "milk": 40}, 3.0, ESTIMATE),
+    # whole far breton for 6 (250 g flour, 4 eggs, 180 g sugar, 1 L milk; butter for the mould)
+    "far": ({"flour": 250, "butter": 20, "eggs": 240, "sugar": 180, "milk": 1000}, 8.0, _U_FAR),
     "galette": (
         {"flour": 300, "butter": 330, "eggs": 150, "sugar": 140, "milk": 0},
         18.0,
@@ -115,57 +124,69 @@ _ARTICLE_MAP: dict[str, tuple[str, float]] = {
     "PARIS BREST": ("choux", 1.4),
     "MILLES FEUILLES": ("feuillete", 2.0),
     "FLAN": ("tartelette", 1.2),
-    "GRAND FAR BRETON": ("cake", 1.5),
+    "GRAND FAR BRETON": ("far", 1.0),
     "FINANCIER X5": ("cookie", 2.0),
     "COOKIE": ("cookie", 1.0),
     # Event articles
     "GALETTE 8 PERS": ("galette", 1.0),
     "GAL POIRE CHOCO 4P": ("galette", 0.55),
     "GAL POIRE CHOCO 6P": ("galette", 0.8),
-    "BUCHE 4PERS": ("cake", 1.0),
-    "BUCHE 6PERS": ("cake", 1.5),
-    "BUCHE 8PERS": ("cake", 2.0),
+    "BUCHE 4PERS": ("buche", 4.0),
+    "BUCHE 6PERS": ("buche", 6.0),
+    "BUCHE 8PERS": ("buche", 8.0),
     "BRIOCHE DE NOEL": ("brioche", 5.0),
     "BRIOCHE DE PAQUES": ("brioche", 5.0),
     "NID DE PAQUES": ("brioche", 3.0),
     "OEUF CHOCOLAT": ("cookie", 6.0),
     "CREPES X6": ("tartelette", 2.0),
-    "ENTREMETS 6P": ("cake", 1.5),
-    "FRAISIER 6P": ("cake", 1.5),
+    "ENTREMETS 6P": ("entremets", 6.0),
+    "FRAISIER 6P": ("entremets", 6.0),
     "PAIN SURPRISE": ("bread", 2.5),
     "PETITS FOURS X20": ("cookie", 8.0),
 }
 
-# Pre-fix: the "baguette" archetype lists milk first for key order only; clean below.
 RECIPES: dict[str, dict[str, float]] = {}
 BAKE_MINUTES: dict[str, float] = {}
 SOURCES: dict[str, str] = {}
 for _article, (_arch, _scale) in _ARTICLE_MAP.items():
     _grams, _minutes, _url = _ARCHETYPES[_arch]
     RECIPES[_article] = {ing: round(_grams.get(ing, 0.0) * _scale, 1) for ing in INGREDIENTS}
+    # Bake minutes scale linearly for scale >= 1; smaller items keep half the fixed handling cost
+    # (shaping, loading the oven), so a half baguette is not half the time of a baguette.
     BAKE_MINUTES[_article] = round(
         _minutes * _scale if _scale >= 1 else _minutes * (0.5 + _scale / 2), 2
     )
     SOURCES[f"recipe:{_article}"] = _url
-    SOURCES[f"bake_minutes:{_article}"] = _url
+    SOURCES[f"bake_minutes:{_article}"] = BAKE_MINUTES_SOURCE
 
-# Crepes batter is milk/egg heavy: override the tartelette-derived numbers.
-RECIPES["CREPES X6"] = {"flour": 150, "butter": 20, "eggs": 120, "sugar": 20, "milk": 300}
-SOURCES["recipe:CREPES X6"] = "https://meilleurduchef.com/fr/recette/pate-crepes.html"
-# Chocolate egg / easter nests: mostly chocolate (not tracked); keep only the small dairy share.
+# Per-article overrides where the archetype is a poor match.
+# Crepes: 125 g flour, 3 eggs, 300 ml milk, 30 g butter make ~12 crepes, so X6 is half.
+RECIPES["CREPES X6"] = {"flour": 62.0, "butter": 15.0, "eggs": 90.0, "sugar": 25.0, "milk": 150.0}
+SOURCES["recipe:CREPES X6"] = _U_CREPES
+BAKE_MINUTES["CREPES X6"] = 3.0
+# Flan: pastry-cream flan on a shortcrust base (200 g pastry, 3 eggs, 150 g sugar, 80 g flour,
+# 1/4 L milk + 1/4 L cream for 6).
+SOURCES["recipe:FLAN"] = _U_FLAN
+# Chocolate egg: mostly chocolate (not tracked); keep only a small dairy/sugar share.
 RECIPES["OEUF CHOCOLAT"] = {"flour": 0, "butter": 20, "eggs": 0, "sugar": 20, "milk": 60}
-SOURCES["recipe:OEUF CHOCOLAT"] = _U_CHOUX_FALLBACK
+SOURCES["recipe:OEUF CHOCOLAT"] = ESTIMATE
+# Financier / petits fours are almond-and-butter pastries, not cookies: estimate.
+SOURCES["recipe:FINANCIER X5"] = ESTIMATE
+SOURCES["recipe:PETITS FOURS X20"] = ESTIMATE
+# Bread-only modelling of sandwiches and the surprise bread is an estimate too.
+for _a in ("SANDWICH COMPLET", "SAND JB EMMENTAL", "FORMULE SANDWICH", "PAIN SURPRISE"):
+    SOURCES[f"recipe:{_a}"] = ESTIMATE
 
 # Shelf life of raw ingredients in days (generic extension-service storage guides).
 SHELF_LIFE_DAYS: dict[str, int] = {
-    "flour": 180,  # white flour, ~6 months in the pantry
-    "butter": 60,  # refrigerated, conservative
+    "flour": 180,  # white flour, 6-8 months opened
+    "butter": 45,  # refrigerated, 1-2 months
     "eggs": 28,  # in-shell, refrigerated, ~4 weeks
-    "sugar": 730,  # granulated, ~2 years
+    "sugar": 540,  # 18-24 months in the pantry
     "milk": 7,  # fresh, refrigerated, ~1 week
 }
-SOURCES.update({f"shelf_life:{i}": _U_STORAGE for i in ("flour", "butter", "sugar")})
-SOURCES.update({f"shelf_life:{i}": _U_STORAGE2 for i in ("eggs", "milk")})
+# food.unl.edu/food-storage states all five figures (fetched 2026-12-05).
+SOURCES.update({f"shelf_life:{i}": _U_STORAGE for i in INGREDIENTS})
 
 ARTICLE_GROUPS: dict[str, tuple[str, ...]] = {
     "galettes": ("GALETTE 8 PERS", "GAL POIRE CHOCO 4P", "GAL POIRE CHOCO 6P"),
