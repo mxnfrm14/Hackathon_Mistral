@@ -2,10 +2,14 @@
 # synthetic data. The service targets (check, smoke, test-live) call ClickHouse,
 # Mistral and Langfuse and need a filled-in .env.
 #
-# PYTHON is the interpreter used for the engine targets. Override it if your
-# default `python3` is older than 3.11:
-#     make test PYTHON=/opt/anaconda3/bin/python
-PYTHON ?= python3
+# Commands go through uv, per CLAUDE.md: `uv run <cmd>` syncs the project
+# environment from pyproject.toml + uv.lock before executing. Point UV at a
+# different binary with `make test UV=/path/to/uv`.
+UV ?= uv
+RUN := $(UV) run
+
+# The package is installed by `uv sync`, but keeping src/ on the path makes the
+# targets work against a checkout that has not been synced yet.
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
@@ -23,31 +27,31 @@ help:
 	@echo "make clean      remove generated data, figures and caches"
 
 setup:
-	uv sync
+	$(UV) sync
 	@test -f .env || (cp .env.exemple .env && echo "Created .env from .env.exemple: fill in the keys")
 
 synth:
-	$(PYTHON) -m ration.synth.generate_market
+	$(RUN) python -m ration.synth.generate_market
 
 test:
-	$(PYTHON) -m pytest
+	$(RUN) pytest
 
 lint:
-	uv run ruff check .
+	$(RUN) ruff check .
 
 backtest:
-	$(PYTHON) -m ration.backtest.report
+	$(RUN) python -m ration.backtest.report
 
 check:
-	uv run python -m ration.services
+	$(RUN) python -m ration.services
 
 smoke:
-	uv run python -m ration.smoke
+	$(RUN) python -m ration.smoke
 
 test-live:
-	RUN_INTEGRATION=1 uv run pytest -v tests/test_smoke_integration.py
+	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py
 
 clean:
 	rm -rf data/synth reports/figures
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +
-	rm -rf .pytest_cache
+	rm -rf .pytest_cache .ruff_cache
