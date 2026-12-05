@@ -33,6 +33,10 @@ from .runner import AgentError, AgentRun, run_agent
 from .schemas import AgentBrief, BusinessPlan, Decision, EventsNote
 from .tools import get_event_calendar
 
+# The planner is the last and longest call. If it times out, the events note and the five
+# briefs are lost with it, so it gets a second attempt before the round fails.
+PLANNER_ATTEMPTS = 2
+
 
 @dataclass
 class RoundResult:
@@ -46,6 +50,7 @@ class RoundResult:
     plan: BusinessPlan
     runs: dict[str, AgentRun] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
+    catalog: dict = field(default_factory=dict)  # labels, units, stock, calendar: for display
 
     @property
     def usage(self) -> dict[str, int]:
@@ -66,6 +71,7 @@ class RoundResult:
             "as_of": self.as_of.isoformat(),
             "status": self.plan.status,
             "provenance": self.provenance,
+            "catalog": self.catalog,
             "plan": self.plan.model_dump(mode="json"),
             "events_note": self.events_note.model_dump(mode="json") if self.events_note else None,
             "briefs": {k: b.model_dump(mode="json") for k, b in self.briefs.items()},
@@ -115,6 +121,34 @@ def facts_sheet(ctx: Context) -> dict:
     return out
 
 
+def display_catalog(ctx: Context) -> dict:
+    """What a screen needs to name and label the run's items. Deterministic, no LLM."""
+    v = ctx.view
+    return {
+        "products": [{"name": p.name, "label": p.label} for p in v.products.values()],
+        "ingredients": [
+            {
+                "name": i.name,
+                "label": i.label,
+                "unit": i.unit,
+                "shelf_life_days": i.shelf_life_days,
+                "storage_zone": i.storage_zone,
+            }
+            for i in v.ingredients.values()
+        ],
+        "stock": [
+            {
+                "ingredient": s.ingredient,
+                "quantity": s.quantity,
+                "issued_at": s.issued_at.isoformat(),
+                "is_fictional": s.is_fictional,
+            }
+            for s in v.stock()
+        ],
+        "events_in_horizon": get_event_calendar(ctx)["events_in_horizon"],
+    }
+
+
 def _header(ctx: Context) -> str:
     v = ctx.view
     return (
@@ -134,11 +168,14 @@ def _header(ctx: Context) -> str:
 
 
 def _failure(exc: Exception) -> str:
-    """One agent failing (bad answers, API error, timeout) is recorded, never fatal.
+    """One line for `errors`: the agent's own message, or the exception type for API failures.
+    One agent failing (bad answers, API error, timeout) is recorded, never fatal.
     A leakage error is the exception: it must stop the round."""
     if isinstance(exc, LeakageError):
         raise exc
-    return str(exc) if isinstance(exc, AgentError) else f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, AgentError):
+        return str(exc)
+    return f"{type(exc).__name__}: {str(exc)[:300]}"
 
 
 def run_round(
@@ -192,7 +229,7 @@ def run_round(
             **common,
         )
         events_note = runs["events"].output
-    except Exception as exc:
+    except Exception as exc:  # no valid note, timeout, API error: the round goes on without it
         errors["events"] = _failure(exc)
     note_json = (
         events_note.model_dump_json(indent=1)
@@ -217,7 +254,7 @@ def run_round(
         for name, fut in futures.items():
             try:
                 runs[name] = fut.result()
-            except Exception as exc:
+            except Exception as exc:  # one specialist failing must not cost the other four
                 errors[name] = _failure(exc)
     briefs: dict[str, AgentBrief] = {n: runs[n].output for n in SPECIALIST_SPECS if n in runs}
 
@@ -237,22 +274,28 @@ def run_round(
         + json.dumps(facts, ensure_ascii=False, default=str)
         + "\n\nProduce the business plan."
     )
-    try:
-        runs["planner"] = run_agent(
-            PLANNER,
-            planner_task,
-            llm,
-            ctx,
-            **common,
-            extra_sources=[
-                facts,
-                briefs_payload,
-                events_note.model_dump(mode="json") if events_note else None,
-            ],
-        )
-        raw_plan = runs["planner"].output
-    except Exception as exc:  # keep the briefs: the human still gets them, with no plan
-        errors["planner"] = _failure(exc)
+    planner_sources = [
+        facts,
+        briefs_payload,
+        events_note.model_dump(mode="json") if events_note else None,
+    ]
+    raw_plan = None
+    for attempt in range(PLANNER_ATTEMPTS):
+        try:
+            runs["planner"] = run_agent(
+                PLANNER, planner_task, llm, ctx, **common, extra_sources=planner_sources
+            )
+            raw_plan = runs["planner"].output
+            break
+        except LeakageError:
+            raise
+        except Exception as exc:  # the briefs are already paid for: never lose them
+            # AgentError = the planner answered but its plan is unusable: retrying won't help.
+            if isinstance(exc, AgentError) or attempt == PLANNER_ATTEMPTS - 1:
+                errors["planner"] = _failure(exc)
+                break
+            errors["planner_retry"] = f"{type(exc).__name__}: {exc}"
+    if raw_plan is None:  # keep the briefs: the human still gets them, with no plan
         raw_plan = BusinessPlan(
             decision=Decision.NO_ACTION,
             summary="The planner failed, so no recommendation was produced. "
@@ -289,4 +332,5 @@ def run_round(
         plan=plan,
         runs=runs,
         errors=errors,
+        catalog=display_catalog(ctx),
     )

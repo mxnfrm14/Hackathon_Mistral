@@ -127,13 +127,19 @@ def quoted_numbers(output: BaseModel) -> list[float]:
 
 
 @contextmanager
-def _agent_trace(trace: bool, name: str, session_id: str | None, task: str,
-                 metadata: dict) -> Iterator[Any]:
+def _agent_trace(
+    trace: bool, name: str, session_id: str | None, task: str, metadata: dict
+) -> Iterator[Any]:
     if not trace:
         yield None
         return
-    with tracing.agent_trace(name, session_id=session_id, input={"task": task},
-                             metadata=metadata, tags=["ration", "round2"]) as root:
+    with tracing.agent_trace(
+        name,
+        session_id=session_id,
+        input={"task": task},
+        metadata=metadata,
+        tags=["ration", "round2"],
+    ) as root:
         yield root
 
 
@@ -170,19 +176,22 @@ def run_agent(
     usage = {"input": 0, "output": 0, "total": 0}
     cost: float | None = None
     tool_log: list[dict] = []
-    metadata = {"agent": spec.name, "as_of": ctx.view.as_of.isoformat(),
-                "non_real_data": ctx.view.non_real_datasets()}
+    metadata = {
+        "agent": spec.name,
+        "as_of": ctx.view.as_of.isoformat(),
+        "non_real_data": ctx.view.non_real_datasets(),
+    }
 
     with _agent_trace(trace, f"ration.{spec.name}", session_id, task, metadata) as root:
         for it in range(1, max_iterations + 1):
-            with _span(trace, f"{spec.name}.llm", as_type="generation", model=llm.model,
-                       input=messages[-1]) as gen:
+            with _span(
+                trace, f"{spec.name}.llm", as_type="generation", model=llm.model, input=messages[-1]
+            ) as gen:
                 try:
                     reply = llm.complete(messages, tools=tools or None)
                 except Exception as exc:
                     if root is not None:
-                        root.update(level="ERROR",
-                                    status_message=f"{type(exc).__name__}: {exc}")
+                        root.update(level="ERROR", status_message=f"{type(exc).__name__}: {exc}")
                     raise
                 if gen is not None:
                     gen.update(
@@ -203,40 +212,60 @@ def run_agent(
                     elif not isinstance(tc.arguments, dict):
                         result = {"error": "tool arguments must be a JSON object"}
                     elif "_unparseable" in tc.arguments:
-                        result = {"error": "your tool arguments were not valid JSON: "
-                                           f"{tc.arguments['_unparseable']!r}"}
-                    elif (tc.name == "compute_metric" and spec.metrics
-                          and tc.arguments.get("metric") not in spec.metrics):
+                        result = {
+                            "error": "your tool arguments were not valid JSON: "
+                            f"{tc.arguments['_unparseable']!r}"
+                        }
+                    elif (
+                        tc.name == "compute_metric"
+                        and spec.metrics
+                        and tc.arguments.get("metric") not in spec.metrics
+                    ):
                         result = {"error": f"metric not in your catalog: {list(spec.metrics)}"}
                     else:
-                        with _span(trace, f"{spec.name}.{tc.name}", as_type="tool",
-                                   input=tc.arguments) as obs:
+                        with _span(
+                            trace, f"{spec.name}.{tc.name}", as_type="tool", input=tc.arguments
+                        ) as obs:
                             result = call_tool(ctx, tc.name, tc.arguments)
                             if obs is not None:
                                 obs.update(output=result)
                     tool_log.append({"tool": tc.name, "args": tc.arguments, "result": result})
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "content": json.dumps(result, default=str),
-                    })
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "content": json.dumps(result, default=str),
+                        }
+                    )
                 continue
 
             ok_calls = [t for t in tool_log if "error" not in t["result"]]
             if len(ok_calls) < spec.min_tool_calls:
-                messages.append({"role": "user", "content": (
-                    "You have not called any tool successfully. Every number must come from "
-                    "a tool output: call your tools first.")})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "You have not called any tool successfully. Every number must come "
+                            "from a tool output: call your tools first."
+                        ),
+                    }
+                )
                 continue
             try:
                 data = extract_json(reply.content)
                 data.update(forced_fields)
                 output = spec.output_model.model_validate(data)
             except (ValueError, ValidationError) as exc:
-                messages.append({"role": "user", "content": (
-                    f"Your answer is not valid: {exc}. Answer again with ONE JSON object "
-                    "matching the schema, nothing else.")})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your answer is not valid: {exc}. Answer again with ONE JSON object "
+                            "matching the schema, nothing else."
+                        ),
+                    }
+                )
                 continue
 
             sources = [t["result"] for t in tool_log] + [extra_sources]
@@ -250,11 +279,18 @@ def run_agent(
                 ungrounded_numbers=ungrounded(quoted_numbers(output), sources),
             )
             if root is not None:
-                root.update(output=output.model_dump(mode="json"),
-                            metadata={"iterations": it, "usage": usage, "cost_usd": cost,
-                                      "ungrounded_numbers": run.ungrounded_numbers})
-                root.score_trace(name="numeric_grounding",
-                                 value=0.0 if run.ungrounded_numbers else 1.0)
+                root.update(
+                    output=output.model_dump(mode="json"),
+                    metadata={
+                        "iterations": it,
+                        "usage": usage,
+                        "cost_usd": cost,
+                        "ungrounded_numbers": run.ungrounded_numbers,
+                    },
+                )
+                root.score_trace(
+                    name="numeric_grounding", value=0.0 if run.ungrounded_numbers else 1.0
+                )
                 run.trace_id = tracing.current_trace_id()
                 run.trace_url = tracing.trace_url(run.trace_id)
             return run

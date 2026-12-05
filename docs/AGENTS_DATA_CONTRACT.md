@@ -1,14 +1,35 @@
 # Data contract for the agent round
 
 The agent round (`src/ration/agents/round2/`) reads data only through the `DataProvider` protocol
-in `src/ration/agents/round2/data.py`. Implement that class, and the agents run on real data:
+in `src/ration/agents/round2/data.py`.
 
 ```bash
-make agents AS_OF=2021-12-13 PROVIDER=ration.data.bakery:BakeryProvider
+make agents                           # real data, forecasts stored by the latest round 1
+make agents RUN_ID=<round-1 run id>   # real data, forecasts of that round-1 run
+make agents-live                      # real data, Timestral called live, next Monday
+make agents-live AS_OF=2026-12-07     # real data, chosen decision date
+make agents-fixture AS_OF=2021-12-13  # SYNTHETIC fixture bakery, offline data
+make agents-live AS_OF=2026-12-07 PROVIDER=pkg.module:Class   # any other DataProvider
 ```
 
-Until then, `FixtureBakeryProvider` (SYNTHETIC, `src/ration/agents/round2/fixture.py`) is used. It
-is a working example of every method below.
+With round 1's forecasts (`make agents`), the provider is `RealBakeryProvider`
+(`src/ration/agents/round2/round1_provider.py`) and Timestral is not called again.
+
+**Live forecasts: `BakeryProvider`** (`src/ration/agents/round2/bakery_provider.py`), the live
+ClickHouse tables read through `BakeryData`, pinned to the decision instant:
+
+| Dataset | Source | Status shown to the agents and on screen |
+|---|---|---|
+| sales | `sales_app_daily`, weekly per product group (`bakery.ARTICLE_GROUPS` + `other`), complete weeks only | real to 2022-09-30, SIMULATED after: the label gives the simulated share of the last 52 visible weeks |
+| usage | sales x `bakery.RECIPES` (the round-1 `ingredient_kg` series) | ASSUMPTION |
+| price | butter and eggs (Rungis wholesale), milk (retail), sugar (monthly average), EUR/kg | real. **No flour price**: only an index that stops in 2025-01 |
+| stock | `stock_levels` when entered by hand (dashboard), else `bakery.INITIAL_STOCK_KG` | FICTIONAL until entered |
+| storage | `bakery.STORAGE_CAPACITY_KG` summed per zone (dry: flour, sugar; cold: butter, eggs, milk) | FICTIONAL |
+| finance | cash 12,000 EUR, weekly budget 2,500 EUR, carrying cost 8 %/year (METHODOLOGY) | FICTIONAL |
+| staff | `bakery.STAFF_ROSTER` | FICTIONAL |
+
+`FixtureBakeryProvider` (SYNTHETIC, `src/ration/agents/round2/fixture.py`) remains as an offline
+example of every method below and feeds the unit tests.
 
 ## Rule #1: `issued_at`
 

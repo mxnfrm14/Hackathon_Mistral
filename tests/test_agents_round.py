@@ -624,7 +624,7 @@ def _round1_run(fake_tables):
 
 
 def _bridge(fake_tables):
-    from ration.agents.round2.bakery_provider import (
+    from ration.agents.round2.round1_provider import (
         RealBakeryProvider,
         forecast_set_from_round1,
     )
@@ -676,9 +676,7 @@ def test_round2_runs_on_round1_forecasts_without_calling_timestral(fake_tables):
         "rejected_alternatives": [{"option": "wait", "reason": "price"}],
     }
     llm = ScriptedLLM(full_script({"storage": "ACT", "staffing": "ACT"}, plan))
-    result = run_round(
-        provider, res.as_of, llm, forecaster=forbidden, forecasts=fset, trace=False
-    )
+    result = run_round(provider, res.as_of, llm, forecaster=forbidden, forecasts=fset, trace=False)
     assert "round1:" in llm.tasks["Planner"] and "usage:butter" in llm.tasks["Planner"]
     kept = {r.item: r for r in result.plan.recommendations}
     assert "butter" in kept and "sugar" not in kept
@@ -695,7 +693,7 @@ def test_round2_runs_on_round1_forecasts_without_calling_timestral(fake_tables):
 
 
 def test_forecast_from_another_decision_week_or_from_the_future_is_refused(fake_tables):
-    from ration.agents.round2.bakery_provider import (
+    from ration.agents.round2.round1_provider import (
         RealBakeryProvider,
         forecast_set_from_round1,
     )
@@ -709,3 +707,66 @@ def test_forecast_from_another_decision_week_or_from_the_future_is_refused(fake_
     earlier = RealBakeryProvider(res.as_of - pd.Timedelta(weeks=1), query=query)
     with pytest.raises(LeakageError):
         forecast_set_from_round1(earlier, rows, res.run_id)
+
+
+class _FlakyPlannerLLM(ScriptedLLM):
+    """Times out on the planner's first call(s), like a slow reasoning model."""
+
+    def __init__(self, script, failures: int):
+        super().__init__(script)
+        self.failures = failures
+
+    def complete(self, messages, tools=None):
+        if self._agent(messages) == "Planner" and self.failures > 0:
+            self.failures -= 1
+            raise TimeoutError("The read operation timed out")
+        return super().complete(messages, tools)
+
+
+def test_planner_timeout_is_retried_once_then_keeps_the_briefs(provider):
+    plan = {
+        "decision": "ACT",
+        "summary": "Prepare galette_season and christmas.",
+        "recommendations": [_rec("butter", 100.0, related_event="galette_season")],
+        "rejected_alternatives": [],
+    }
+    llm = _FlakyPlannerLLM(full_script({"storage": "ACT"}, plan), failures=1)
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert result.plan.decision == Decision.ACT
+    assert "TimeoutError" in result.errors["planner_retry"]  # the retry is reported, not hidden
+
+    llm = _FlakyPlannerLLM(full_script({"storage": "ACT"}, plan), failures=2)
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert result.plan.decision == Decision.NO_ACTION and result.briefs
+    assert "TimeoutError" in result.errors["planner"]
+    assert "TimeoutError" in result.errors["planner_retry"]
+
+
+class _OutageLLM(ScriptedLLM):
+    """The API fails (not the agent) for the named agents."""
+
+    def __init__(self, script, down: set[str]):
+        super().__init__(script)
+        self.down = down
+
+    def complete(self, messages, tools=None):
+        if self._agent(messages) in self.down:
+            raise ConnectionError("API error occurred: Status 520")
+        return super().complete(messages, tools)
+
+
+def test_api_failure_of_one_agent_does_not_abort_the_round(provider):
+    plan = {
+        "decision": "ACT",
+        "summary": "Prepare galette_season and christmas.",
+        "recommendations": [_rec("butter", 100.0, related_event="galette_season")],
+        "rejected_alternatives": [],
+    }
+    llm = _OutageLLM(full_script({"yield_finance": "ACT"}, plan), down={"Events", "Storage"})
+    result = run_round(provider, AS_OF, llm, forecaster=naive, trace=False)
+    assert result.events_note is None and "storage" not in result.briefs
+    assert result.errors["storage"].startswith("ConnectionError")
+    assert result.errors["events"].startswith("ConnectionError")
+    assert result.plan.status == "PENDING_HUMAN"
+    notes = " ".join(result.plan.guard_notes)
+    assert "briefs missing" in notes and "events note missing" in notes

@@ -1,86 +1,71 @@
-# Demo UI
+# Dashboard
 
-One Streamlit page (`src/ration/ui/app.py`) built for a 3-minute jury demo on a 16:9
-projector. It **reads** results; it never runs the pipeline, never calls an LLM, never
-orders anything. Text on screen and code are in English.
+One Streamlit page (`src/ration/ui/app.py`). It shows the rounds the backend wrote: no demo
+fixture, no frozen scenario. Text on screen and code are in English.
 
 ## Launch
 
 ```bash
-make ui            # frozen demo runs (default). No API key, no network.
-make ui-backend    # runs written by the pipeline to data/runs/ (falls back to the demo runs)
+make agents        # run one round on the ClickHouse data (Timestral + Mistral, costs tokens)
+make ui            # open the dashboard on http://localhost:8501
 ```
 
-Open http://localhost:8501. The three scenarios are one click each at the top:
+`make agents` writes `data/runs/<run_id>.json`; the dashboard lists every file found there,
+newest decision date first. With no run on disk the page says so and offers to run one.
 
-| Scenario | Product | What the jury sees |
+## What the page shows
+
+| Section | Content | Comes from |
 |---|---|---|
-| 1 · Holiday peak | Poultry | Price peak in W3 (Christmas week), active briefs, `STAGGER`, saving with its 80 % interval. The W3 slider fills the cold room exactly: **one notch up (+10 kg) turns the banner red** (`storage_cap`) and disables "Approve". Back down, "Modify then approve" becomes available. |
-| 2 · The refusal | Strawberries | Quality `BLOCKED` (4-day shelf life), red badge, `ESCALATE` with the rejected alternatives. |
-| 3 · The silence | Flour | Four `CALM` briefs, `NO_ACTION`, no plan: "The signal is calm. Buy as usual." |
+| Header | Decision (`ACT` / `NO_ACTION`), planner summary, purchases, extra staff hours, run cost, one pill per dataset (real, simulated, assumed, fictional; hover for the full text) | `plan`, `cost_usd`, `provenance` |
+| 1 · Events ahead | One card per event in the horizon: dates, measured past effect, whether the forecast already shows it | `events_note` |
+| 2 · The forecasts | One series at a time (sales per product, need per ingredient, purchase price). **Solid line = measured, dashed line = Timestral forecast**, band = P10 to P90, events shaded | `forecasts.series[].actuals / .forecast` |
+| 3 · The five audits | Verdict, confidence, headline numbers, alert, and the metrics each agent chose with its reasons | `briefs` |
+| 4 · The plan | The planner's recommendations in an editable table (untick a line, change a quantity), guard notes, rejected alternatives, watch list | `plan` |
+| 5 · Stock and capacity | Stock the run saw, need over the horizon, storage fill, bakehouse hours needed vs available, and a form to enter today's stock | `catalog.stock`, `facts` |
+| 6 · Your decision | Approve, approve the modified plan, or reject | writes `data/decisions.jsonl` |
 
-Approving or rejecting appends one line to `data/decisions.jsonl` (`status`
-`APPROVED`/`REJECTED`, `modified`, `approved_by`, `note`, the plan, the validator
-results). Override the path with `RATION_DECISIONS_PATH`.
+Nothing is ordered and nobody is contacted. Approving appends one line to
+`data/decisions.jsonl` (`run_id`, `status`, `modified`, `approved_by`, `note`, each line with
+its recommended and final quantity, the warnings shown, and the datasets that are not real).
 
-## Fixtures or backend
+## The two actions that reach the backend
 
-- `--demo` (default, or `RATION_UI_MODE=demo`): reads `src/ration/ui/fixtures/demo_week.json`.
-- `--backend` (or `RATION_UI_MODE=backend`): reads every `*.json` in `RATION_RUNS_DIR`
-  (default `data/runs/`), one file per run. Each file is either a `DemoRun` or the raw
-  output of the agents' CLI, which is adapted:
+Both happen only on an explicit click.
 
-  ```bash
-  cd agents && uv run python -m ration.agents.cli --product poultry --as-of 2026-12-07 \
-      > ../data/runs/poultry.json
-  ```
-
-  If nothing is readable, the screen shows the demo runs and says so.
-
-## Change the run date
-
-- Fixtures: `uv run python -m ration.ui.build_fixtures --run-date 2026-12-08`, then commit
-  the JSON. Weeks shift with the date; the holiday band keeps its calendar dates.
-  `tests/test_ui.py` checks the committed file matches the generator's default date, so
-  revert to the default (`make ui-fixtures`) before committing, or change `RUN_DATE`.
-- Backend: run the pipeline with `--as-of YYYY-MM-DD`; the screen shows each run's date.
+- **New round** runs `ration.agents.round2.launch.launch_round` in the page: forecasts, the
+  six agents, the planner, guards. It calls Mistral and Timestral (about $0.20, a few
+  minutes), writes the JSON and the ClickHouse rows, then shows the new run.
+- **Save the stock** appends hand-entered counts to the ClickHouse table `stock_levels`
+  (`is_fictional = 0`), through `ration.agents.store.write_stock_levels`. A count is stamped
+  with the time it is saved, so a round only uses it if its decision date is later (rule #1).
+  Until a count is entered, the stock is the fictional initial stock and is labelled so.
 
 ## Contract with the backend
 
-The UI renders a `DemoRun` (`src/ration/ui/contract.py`). Brief, conclusion and order
-fields are named as in `agents/src/ration/agents/shared/schemas.py`.
+The page renders a `RoundRun` (`src/ration/ui/contract.py`), which is
+`RoundResult.to_dict()` of `src/ration/agents/round2/pipeline.py` read as is. Field names are
+the pipeline's own; unknown fields are ignored. `tests/test_ui.py` builds its round with the
+real pipeline on the real-data provider (offline tables, scripted LLM), so a change of the
+backend JSON fails the tests instead of breaking the screen.
 
-| Field | Type | Pipeline today |
+Display-only fields the pipeline adds for the page, all deterministic: `catalog.products`,
+`catalog.ingredients` (label, unit, shelf life, storage zone), `catalog.stock` (quantity,
+`issued_at`, `is_fictional`) and `catalog.events_in_horizon`.
+
+## Checks on the edited plan
+
+`src/ration/ui/checks.py`, recomputed on every edit. They warn, they do not decide:
+
+- purchases kept per storage zone above the zone's free capacity (`facts.zones`);
+- estimated cost above the cash available (`facts.finance`).
+
+The planner's own guard notes (`plan.guard_notes`) are shown in the same banner.
+
+## Settings
+
+| Variable | Default | Use |
 |---|---|---|
-| `run_date` | ISO date | `as_of` ✓ |
-| `product` | str | ✓ |
-| `is_synthetic` | bool | ✓ |
-| `briefs[]` | `agent, product, verdict (BUY_FAVORABLE/BUY_RISKY/BLOCKED/CALM), confidence 0-1, key_numbers[{label, value, unit, source}], alert, rationale` | ✓ (dict keyed by agent, adapted) |
-| `conclusion` | `decision (BUY_NOW/STAGGER/ESCALATE/NO_ACTION), rationale, rejected_alternatives[{option, reason}], orders[{product, channel, weeks_plan[{week, kg, expected_price_eur}]}], guard_notes[]` | `final` ✓ |
-| `conclusion.expected_gain_eur` | `{p10, p50, p90}` | **missing** (gain card hidden) |
-| `conclusion.escalation_target` | str | **missing** (optional) |
-| `forecasts[]` | `product, variable (purchase_price_eur/demand_kg), target_week (Monday ISO), p10, p50, p90, issued_at` — 12 weeks | **missing** (charts empty) |
-| `product_params` | `product, label, shelf_life_days, capacity_kg, initial_stock_kg, initial_stock_days_left, budget_cap_eur?, channel` | **missing** (validators block approval) |
-| `events[]` | `label, start, end` (holiday band) | missing (optional) |
-| `challenge` | `stance, summary, objections[]` | `challenge` ✓ (adapted) |
-| `run_cost_eur` | float | `cost_eur` ✓ (needs price env vars) |
-| `langfuse_trace_ids` | `{agent: trace_id}` | `trace_ids` ✓ |
-| `langfuse_trace_urls` | `{agent: url}` | **missing**: links become clickable once provided |
-
-To plug the real pipeline in, add the **missing** fields to `PipelineResult.to_dict()`
-(the `SyntheticDataProvider` already computes forecasts, product params and stock).
-
-## Client-side validators
-
-`src/ration/ui/validators.py`, recomputed on every slider move, same rules as spec §8.
-Stock model: week *w* purchases arrive on day 7*w* and expire on day 7*w* + shelf life;
-P50 demand is served first-expiring-first-out, evenly over the week.
-
-- `shelf_life_gate`: no purchased kg expires unsold.
-- `storage_cap`: stock right after each delivery ≤ `capacity_kg`.
-- `size_cap`: each week ≤ its P90 need + 50 % of next week's P90 need; total cost ≤
-  `budget_cap_eur` when set.
-- `price_sanity`: plan prices within [0.5 × P10 ; 2 × P90] of the price forecast.
-
-When the backend ships its own validators (`TODO(validators)` in `guards.py`), the UI
-should call them instead and keep this module as the visual spec.
+| `RATION_RUNS_DIR` | `data/runs` | where the rounds are read |
+| `RATION_DECISIONS_PATH` | `data/decisions.jsonl` | where decisions are appended |
+| `MISTRAL_TIMEOUT_MS` | `180000` | per-request timeout of every agent call, the planner included |

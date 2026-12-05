@@ -49,15 +49,38 @@ _RECIPES = {
     "baguette": {"flour": 0.16},
     "croissant": {"flour": 0.035, "butter": 0.02, "eggs": 0.1, "sugar": 0.004},
     "pain_au_chocolat": {"flour": 0.035, "butter": 0.02, "chocolate": 0.008, "eggs": 0.1},
-    "galette_des_rois": {"flour": 0.15, "butter": 0.2, "almond_powder": 0.12, "eggs": 3.0,
-                         "sugar": 0.1},
-    "buche_noel": {"flour": 0.08, "butter": 0.1, "eggs": 4.0, "sugar": 0.15,
-                   "chocolate": 0.12, "cream": 0.3},
+    "galette_des_rois": {
+        "flour": 0.15,
+        "butter": 0.2,
+        "almond_powder": 0.12,
+        "eggs": 3.0,
+        "sugar": 0.1,
+    },
+    "buche_noel": {
+        "flour": 0.08,
+        "butter": 0.1,
+        "eggs": 4.0,
+        "sugar": 0.15,
+        "chocolate": 0.12,
+        "cream": 0.3,
+    },
 }
-_BASE_UNITS = {"baguette": 2600, "croissant": 900, "pain_au_chocolat": 800,
-               "galette_des_rois": 0, "buche_noel": 0}
-_BASE_PRICE = {"flour": 0.62, "butter": 7.4, "eggs": 0.21, "sugar": 1.05,
-               "chocolate": 9.8, "almond_powder": 11.5, "cream": 4.1}
+_BASE_UNITS = {
+    "baguette": 2600,
+    "croissant": 900,
+    "pain_au_chocolat": 800,
+    "galette_des_rois": 0,
+    "buche_noel": 0,
+}
+_BASE_PRICE = {
+    "flour": 0.62,
+    "butter": 7.4,
+    "eggs": 0.21,
+    "sugar": 1.05,
+    "chocolate": 9.8,
+    "almond_powder": 11.5,
+    "cream": 4.1,
+}
 
 
 def _overlap_days(week: date, start: date, end: date) -> int:
@@ -66,9 +89,7 @@ def _overlap_days(week: date, start: date, end: date) -> int:
 
 
 def _event_days(week: date, event: str) -> int:
-    return sum(
-        _overlap_days(week, *EVENT_WINDOWS[event](y)) for y in {week.year, week.year + 1}
-    )
+    return sum(_overlap_days(week, *EVENT_WINDOWS[event](y)) for y in {week.year, week.year + 1})
 
 
 def _weeks() -> list[date]:
@@ -179,9 +200,7 @@ class FixtureBakeryProvider:
             recent = seen.loc[seen["ingredient"] == ing.name, "quantity"].tail(4)
             weekly = float(recent.mean()) if len(recent) else 0.0
             age = rng.randint(0, max(1, ing.shelf_life_days // 3))
-            out.append(
-                StockLevel(ing.name, round(weekly * rng.uniform(0.8, 2.2), 1), as_of, age)
-            )
+            out.append(StockLevel(ing.name, round(weekly * rng.uniform(0.8, 2.2), 1), as_of, age))
         return out
 
     def storage_capacity(self, as_of: pd.Timestamp) -> Snapshot:

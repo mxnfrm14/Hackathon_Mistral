@@ -1,14 +1,17 @@
 """Run one agent round.
 
-    uv run python -m ration.agents.round2 --round1 latest        # real data, round-1 forecasts
+    uv run python -m ration.agents.round2 --round1 latest       # real data, round-1 forecasts
     uv run python -m ration.agents.round2 --round1 <run_id>
-    uv run python -m ration.agents.round2 --as-of 2021-12-13     # SYNTHETIC fixture
+    uv run python -m ration.agents.round2                       # real data, live Timestral
+    uv run python -m ration.agents.round2 --as-of 2026-12-07
+    uv run python -m ration.agents.round2 --as-of 2021-12-13 --fixture
     uv run python -m ration.agents.round2 --as-of 2021-12-13 --provider mypkg.module:MyProvider
 
 --round1 reads the real bakery tables and the forecasts round 1 stored in ClickHouse: the
-decision instant is that run's, and Timestral is not called again. Without it, the SYNTHETIC
-fixture (or --provider) is forecast live by Timestral. Mistral is called for real (costs
-tokens). Writes data/runs/<run_id>.json.
+decision instant is that run's, and Timestral is not called again. Otherwise the round reads
+the real bakery tables (`BakeryProvider`) and asks Timestral for its own forecasts; `--fixture`
+switches to the SYNTHETIC fixture bakery (offline data, labelled so in the output).
+Mistral is called for real (costs tokens). Writes data/runs/<run_id>.json.
 """
 
 from __future__ import annotations
@@ -17,55 +20,59 @@ import argparse
 import importlib
 import json
 
-import pandas as pd
-
-from .fixture import FixtureBakeryProvider
-from .llm_client import MistralLLM
-from .pipeline import run_round
-from .store import save_json, store_clickhouse
+from .launch import decision_instant, launch_round
 
 
-def _provider(spec: str | None):
-    if not spec:
+def _provider(spec: str | None, fixture: bool):
+    if fixture:
+        from .fixture import FixtureBakeryProvider
+
         return FixtureBakeryProvider()
+    if not spec:
+        return None  # launch_round builds the real BakeryProvider
     module, _, attr = spec.partition(":")
     return getattr(importlib.import_module(module), attr)()
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--as-of", help="decision date (Monday), YYYY-MM-DD")
-    ap.add_argument(
+    ap.add_argument("--as-of", help="decision date (Monday), YYYY-MM-DD; default: next Monday")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument(
         "--round1",
         metavar="RUN_ID",
         help="read the forecasts of this round-1 run ('latest': the newest one, not after "
         "--as-of when given) and the real bakery data",
     )
-    ap.add_argument("--provider", help="module:Class implementing DataProvider")
+    source.add_argument("--provider", help="module:Class implementing DataProvider")
+    source.add_argument("--fixture", action="store_true", help="SYNTHETIC fixture bakery")
     ap.add_argument("--horizon", type=int, default=8)
     ap.add_argument("--clickhouse", action="store_true", help="also write to ClickHouse")
     args = ap.parse_args(argv)
 
-    as_of = None
-    if args.as_of:
-        as_of = pd.Timestamp(args.as_of).tz_localize("UTC") + pd.Timedelta(hours=6)
     if args.round1:
-        from .bakery_provider import load_round1
+        from .round1_provider import load_round1
 
         provider, forecasts = load_round1(
-            None if args.round1 == "latest" else args.round1, not_after=as_of
+            None if args.round1 == "latest" else args.round1,
+            not_after=decision_instant(args.as_of) if args.as_of else None,
         )
         print(f"round 1: {forecasts.source}, {len(forecasts.series)} stored forecast series")
-        result = run_round(provider, provider.as_of, MistralLLM(), forecasts=forecasts)
-    elif as_of is None:
-        ap.error("give --round1 (real data) or --as-of (synthetic fixture)")
-    else:
-        result = run_round(
-            _provider(args.provider), as_of, MistralLLM(), horizon_weeks=args.horizon
+        result, path = launch_round(
+            provider.as_of, provider=provider, forecasts=forecasts, clickhouse=args.clickhouse
         )
-    path = save_json(result)
+    else:
+        provider = _provider(args.provider, args.fixture)
+        if provider is not None and not args.as_of:
+            ap.error("--as-of is required with --fixture or --provider")
+        result, path = launch_round(
+            decision_instant(args.as_of) if args.as_of else None,
+            provider=provider,
+            horizon_weeks=args.horizon,
+            clickhouse=args.clickhouse,
+        )
     if args.clickhouse:
-        print("clickhouse:", store_clickhouse(result))
+        print("clickhouse: forecasts and agent outputs written")
 
     plan = result.plan
     print(f"\nrun {result.run_id}  as_of {result.as_of.isoformat()}  -> {path}")

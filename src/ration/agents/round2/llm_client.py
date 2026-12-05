@@ -53,14 +53,14 @@ class LLMClient(Protocol):
 class MistralLLM:
     """Mistral Large (MISTRAL_MODEL) with tool calling."""
 
-    def __init__(self, model: str | None = None, temperature: float = 0.2,
-                 timeout_ms: int | None = None):
+    def __init__(
+        self, model: str | None = None, temperature: float = 0.2, timeout_ms: int | None = None
+    ):
         self.settings = get_settings()
         self.model = model or self.settings.mistral_model
         self.temperature = temperature
-        self.timeout_ms = (
-            timeout_ms if timeout_ms is not None else self.settings.mistral_timeout_ms
-        )
+        # MISTRAL_TIMEOUT_MS, like round 1: one setting for every agent chat call.
+        self.timeout_ms = timeout_ms if timeout_ms is not None else self.settings.mistral_timeout_ms
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None) -> LLMReply:
         kwargs: dict[str, Any] = {
@@ -83,8 +83,9 @@ class MistralLLM:
                     args = json.loads(args) if args else {}
                 except json.JSONDecodeError:
                     args = {"_unparseable": args}
-            calls.append(ToolCallRequest(id=tc.id or tc.function.name, name=tc.function.name,
-                                         arguments=args))
+            calls.append(
+                ToolCallRequest(id=tc.id or tc.function.name, name=tc.function.name, arguments=args)
+            )
         usage: dict[str, int] = {}
         cost = None
         if res.usage:
@@ -92,5 +93,10 @@ class MistralLLM:
             usage = {"input": pin, "output": pout, "total": pin + pout}
             c = compute_cost(pin, pout, self.settings, self.model)
             cost = c["total"] if c else None
-        return LLMReply(content=text(res), tool_calls=calls, usage=usage, cost_usd=cost,
-                        model=res.model or self.model)
+        return LLMReply(
+            content=text(res),
+            tool_calls=calls,
+            usage=usage,
+            cost_usd=cost,
+            model=res.model or self.model,
+        )

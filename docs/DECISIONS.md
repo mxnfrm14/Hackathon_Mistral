@@ -674,3 +674,57 @@ Known and NOT fixed (need a decision or a design):
 - **Dashboard.** `ui/sources.py` cannot read a round-2 run and falls back to the demo runs.
 - **Dead code.** `src/ration/conclusion/` is not imported and still describes the Rungis
   design.
+
+## 2026-12-05 — Dashboard and round 2 on the real data, no demo fixture
+
+**Asked by Erwan:** link the front end and the backend so the screen stops showing test data.
+The choices below are builder's calls.
+
+- **Round 2 reads ClickHouse.** New `BakeryProvider` (`round2/bakery_provider.py`) implements
+  `DataProvider` on `BakeryData`: this is the "next step" of the entry above. It is the default
+  of `make agents`; the synthetic fixture needs `FIXTURE=1`. Round 2 still asks Timestral for
+  its own forecasts (16 series); it does not reuse the round-1 forecasts stored in ClickHouse.
+- **Products = article groups** of `bakery.ARTICLE_GROUPS` plus `other` (every other article
+  with a recipe), so bakehouse hours cover the whole production. Bake minutes per unit are
+  weighted by the units each article sold in the last 52 visible weeks.
+- **`issued_at` of a weekly row** = the Monday after the week, 00:00 UTC; for a price, the later
+  of that Monday and the quote's publication (observation + 7 days). Prices are cut at the last
+  complete sales week so every series ends on the same week.
+- **No flour price.** Flour only has a stale index: no price series, no price forecast, and
+  `cash_committed` now refuses an item with no measured price instead of costing it at 0 EUR.
+- **Zones.** The fictional per-ingredient capacities are summed into `dry` and `cold`.
+  Finance (cash, weekly budget) is FICTIONAL and labelled; no source exists for it.
+- **The dashboard reads `data/runs/*.json` as written by round 2** (`RoundRun` = `to_dict()`).
+  The frozen scenarios (poultry, strawberries, flour), their generator and the slider
+  validators are deleted: they described the Rungis retailer of the old spec. The merchant now
+  edits the planner's lines (keep or drop, quantity) and two checks warn (zone capacity, cash).
+- **Reverses "the UI never runs the pipeline".** The page has a "New round" button
+  (`launch_round`, about $0.20) and a stock form that writes `stock_levels` with
+  `is_fictional = 0`. Both act only on a click. Reason: without them the link is one-way and
+  the stock can never stop being fictional.
+- **Planner resilience.** The first live run lost six paid agent outputs to one planner
+  timeout (180 s). The planner now gets a second attempt on a transport or API failure, the
+  retry is reported in `errors.planner_retry`, and round 2 uses `MISTRAL_TIMEOUT_MS` and the
+  round-1 retry policy.
+- **Still not real, and labelled so on screen:** sales after 2022-09 (simulated replay), recipes
+  (assumption), stock until entered, storage, finance, staff.
+
+**Reversal cost.** Low for the provider (one class behind `DataProvider`). The old demo screen
+is in git history (3d8994b).
+
+
+## 2026-12-05 — Merge: two real-data providers for round 2
+
+**Builder's call** (Maxence delegated the merge). Both sides wrote a `DataProvider` on
+`BakeryData` the same day. Both are kept, one file each:
+
+- `round2/bakery_provider.py`, `BakeryProvider` (Erwan): article groups + `other`, round 2
+  calls Timestral itself. Used by the dashboard's "New round" button and `make agents-live`.
+- `round2/round1_provider.py`, `RealBakeryProvider` + `load_round1` (Maxence): round 2 reads
+  the forecasts round 1 stored, never calls Timestral again. `make agents` (`--round1`).
+- `launch_round` takes an optional `forecasts`, so both paths save and store the same way.
+- **Planner failure:** Erwan's retry (one extra attempt on a transport/API error) is combined
+  with Maxence's "never lose the briefs": after the retry, or at once on an unusable plan, the
+  round ends with `NO_ACTION` and the briefs instead of raising. A leakage error still stops it.
+- Round-1 retries keep the SDK's `"5XX"` range (covers every Cloudflare 52x).
+- To unify later: one provider (same products, same `issued_at` rules) behind both paths.
