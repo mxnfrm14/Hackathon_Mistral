@@ -770,3 +770,39 @@ def test_api_failure_of_one_agent_does_not_abort_the_round(provider):
     assert result.plan.status == "PENDING_HUMAN"
     notes = " ".join(result.plan.guard_notes)
     assert "briefs missing" in notes and "events note missing" in notes
+
+
+# -- launching: a Timestral outage must not block round 2, and the reason must be readable --
+def test_no_forecast_error_names_the_cause_once(provider):
+    from ration.agents.round2.launch import failure_reason
+    from ration.agents.round2.pipeline import NoForecastError
+
+    def timestral_down(values, horizon, covariates):
+        raise ValueError("no Timestral API reachable (https://timestral.example: HTTP 502)")
+
+    with pytest.raises(NoForecastError) as caught:
+        run_round(provider, AS_OF, ScriptedLLM({}), forecaster=timestral_down, trace=False)
+    reason = failure_reason(caught.value)
+    assert reason.count("no Timestral API reachable") == 1 and "HTTP 502" in reason
+    assert "round 1" in reason and len(reason) <= 400
+    assert len(caught.value.errors) > 5  # the per-series detail is kept on the exception
+
+
+def test_launch_from_round1_never_calls_timestral(fake_tables, tmp_path, monkeypatch):
+    from ration.agents.round2 import launch, round1_provider
+    from ration.forecast import timestral
+
+    res, _, provider, fset = _bridge(fake_tables)
+    stored = lambda run_id, not_after=None: (provider, fset)  # noqa: E731
+    monkeypatch.setattr(round1_provider, "load_round1", stored)
+
+    def down(*args, **kwargs):
+        raise AssertionError("Timestral must not be called on the round-1 path")
+
+    monkeypatch.setattr(timestral, "forecast_series", down)
+    monkeypatch.setattr(launch, "run_round", lambda *a, **kw: run_round(*a, trace=False, **kw))
+    plan = {"decision": "NO_ACTION", "summary": "easter", "recommendations": []}
+    result, path = launch.launch_from_round1(
+        llm=ScriptedLLM(full_script({"storage": "WATCH"}, plan)), runs_dir=tmp_path
+    )
+    assert result.forecasts.source == f"round1:{res.run_id}" and path.exists()

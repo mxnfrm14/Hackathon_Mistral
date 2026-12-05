@@ -168,6 +168,23 @@ def _header(ctx: Context) -> str:
     )
 
 
+class NoForecastError(RuntimeError):
+    """No series could be forecast, so there is nothing for the agents to evaluate.
+
+    The message names the distinct causes once (19 series failing for the same reason is one
+    cause), short enough to show on the dashboard. `errors` keeps the per-series detail.
+    """
+
+    def __init__(self, errors: dict[str, str]):
+        self.errors = dict(errors)
+        causes = list(dict.fromkeys(errors.values()))
+        shown = "; ".join(causes[:2]) + (f"; and {len(causes) - 2} more" if causes[2:] else "")
+        super().__init__(
+            f"no forecast could be produced for {len(errors)} series: {shown or 'no series'}. "
+            "Round 2 can still run on the forecasts round 1 already stored."
+        )
+
+
 def _failure(exc: Exception) -> str:
     """One line for `errors`: the agent's own message, or the exception type for API failures.
     One agent failing (bad answers, API error, timeout) is recorded, never fatal.
@@ -212,7 +229,7 @@ def run_round(
         with forecast_trace:  # the Timestral calls are spans: they need an active trace
             forecasts = build_forecasts(view, horizon_weeks, forecaster)
     if not forecasts.series:
-        raise RuntimeError(f"no forecast could be produced: {forecasts.errors}")
+        raise NoForecastError(forecasts.errors)
     ctx = Context(view, forecasts)
     header = _header(ctx)
     runs: dict[str, AgentRun] = {}

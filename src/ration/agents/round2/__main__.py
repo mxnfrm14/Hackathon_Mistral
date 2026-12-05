@@ -20,7 +20,7 @@ import argparse
 import importlib
 import json
 
-from .launch import decision_instant, launch_round
+from .launch import decision_instant, launch_from_round1, launch_round
 
 
 def _provider(spec: str | None, fixture: bool):
@@ -51,15 +51,14 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     if args.round1:
-        from .round1_provider import load_round1
-
-        provider, forecasts = load_round1(
+        result, path = launch_from_round1(
             None if args.round1 == "latest" else args.round1,
             not_after=decision_instant(args.as_of) if args.as_of else None,
+            clickhouse=args.clickhouse,
         )
-        print(f"round 1: {forecasts.source}, {len(forecasts.series)} stored forecast series")
-        result, path = launch_round(
-            provider.as_of, provider=provider, forecasts=forecasts, clickhouse=args.clickhouse
+        print(
+            f"round 1: {result.forecasts.source}, "
+            f"{len(result.forecasts.series)} stored forecast series"
         )
     else:
         provider = _provider(args.provider, args.fixture)

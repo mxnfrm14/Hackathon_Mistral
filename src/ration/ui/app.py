@@ -296,23 +296,36 @@ def launch_panel(empty: bool) -> None:
     label = "Run the first round" if empty else "New round"
     with st.popover(label, type="primary" if empty else "secondary"):
         st.markdown(
-            "Runs the agents on the bakery data in ClickHouse: Timestral forecasts, six "
-            "agents, then the planner. **It calls Mistral and Timestral (about $0.20, a few "
-            "minutes).** Nothing is ordered."
+            "Runs six agents, then the planner, on the bakery data in ClickHouse and on the "
+            "forecasts the latest round 1 stored. **It calls Mistral (about $0.30, up to ten "
+            "minutes).** Timestral is not called again. Nothing is ordered."
         )
-        auto = st.checkbox("Decide for the Monday after the last known sale", value=True)
-        day = None if auto else st.date_input("Decision date (a Monday)", format="YYYY-MM-DD")
+        live = st.checkbox(
+            "Forecast again with Timestral instead (needs the Timestral API)", value=False
+        )
+        day = None
+        if live and not st.checkbox("Decide for the Monday after the last known sale", value=True):
+            day = st.date_input("Decision date (a Monday)", format="YYYY-MM-DD")
         if st.button("Run the round", type="primary", key="launch"):
             try:
-                from ration.agents.round2.launch import decision_instant, launch_round
+                from ration.agents.round2.launch import (
+                    decision_instant,
+                    launch_from_round1,
+                    launch_round,
+                )
 
-                with st.spinner("The agents are working. This takes a few minutes."):
-                    result, _ = launch_round(
-                        decision_instant(day) if day else None, clickhouse=True
-                    )
+                with st.spinner("The agents are working. This takes several minutes."):
+                    if live:
+                        result, _ = launch_round(
+                            decision_instant(day) if day else None, clickhouse=True
+                        )
+                    else:
+                        result, _ = launch_from_round1(clickhouse=True)
             except Exception as exc:  # noqa: BLE001 - shown to the operator, logged in full
+                from ration.agents.round2.launch import failure_reason
+
                 log.exception("round failed")
-                st.error(f"The round failed: {type(exc).__name__}. Details are in the console.")
+                st.error(f"The round failed: {failure_reason(exc)}")
                 return
             cached_runs.clear()
             st.session_state["run_id"] = result.run_id
