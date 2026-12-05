@@ -8,8 +8,36 @@ def test_retry_config_covers_429_5xx_and_connection_errors():
     cfg = default_retry_config()
     assert cfg.strategy == "backoff"
     assert cfg.retry_connection_errors is True
-    assert {"429", "500", "503"} <= set(cfg.status_codes_override)
+    assert {"429", "5XX"} <= set(cfg.status_codes_override)  # 5XX covers Cloudflare 520
     assert cfg.backoff.exponent > 1
+
+
+def test_retry_budget_outlasts_one_request_timeout():
+    # The SDK gives up once elapsed > budget: a smaller budget never retries a timeout.
+    cfg = default_retry_config(timeout_ms=180_000)
+    assert cfg.backoff.max_elapsed_time > 180_000
+
+
+def test_round2_client_uses_the_same_retries_and_timeout(monkeypatch):
+    from ration.agents.round2 import llm_client as r2
+    from ration.config import get_settings
+
+    monkeypatch.setenv("MISTRAL_TIMEOUT_MS", "4321")
+    get_settings.cache_clear()
+    seen = {}
+
+    def complete(**kw):
+        seen.update(kw)
+        msg = SimpleNamespace(content="hi", tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None, model="m")
+
+    monkeypatch.setattr(r2, "get_mistral", lambda: SimpleNamespace(chat=SimpleNamespace(complete=complete)))
+    try:
+        r2.MistralLLM(model="m").complete([{"role": "user", "content": "x"}])
+    finally:
+        get_settings.cache_clear()
+    assert seen["timeout_ms"] == 4321
+    assert "5XX" in seen["retries"].status_codes_override
 
 
 def test_complete_passes_retries_and_configurable_timeout(monkeypatch):

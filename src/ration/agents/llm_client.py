@@ -11,16 +11,23 @@ from mistralai.client.utils import BackoffStrategy, RetryConfig
 from ration.config import get_settings
 from ration.llm import get_mistral, text
 
-RETRY_STATUS_CODES = ["429", "500", "502", "503", "504"]
+# "5XX" is the SDK's range syntax: it also covers Cloudflare's 520-527, seen live on 2026-12-05.
+RETRY_STATUS_CODES = ["429", "5XX"]
 
 
-def default_retry_config() -> RetryConfig:
-    """SDK-level retry: exponential backoff (1 s -> 20 s, 2 min budget) on 429/5xx and
-    connection errors. Single place so tests can pin it."""
+def default_retry_config(timeout_ms: int = 180_000) -> RetryConfig:
+    """SDK-level retry: exponential backoff (1 s -> 20 s) on 429/5xx and connection errors.
+
+    The SDK stops retrying once the elapsed time exceeds the budget, so the budget must be
+    larger than one request timeout or a timed-out request is never retried.
+    """
     return RetryConfig(
         "backoff",
         BackoffStrategy(
-            initial_interval=1_000, max_interval=20_000, exponent=2.0, max_elapsed_time=120_000
+            initial_interval=1_000,
+            max_interval=20_000,
+            exponent=2.0,
+            max_elapsed_time=2 * timeout_ms + 60_000,
         ),
         retry_connection_errors=True,
         status_codes_override=RETRY_STATUS_CODES,
@@ -82,7 +89,7 @@ class MistralLLM:
             "messages": messages,
             "temperature": self.temperature,
             "timeout_ms": self.timeout_ms,
-            "retries": default_retry_config(),
+            "retries": default_retry_config(self.timeout_ms),
         }
         if tools:
             kwargs["tools"] = tools

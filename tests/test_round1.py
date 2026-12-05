@@ -3,7 +3,8 @@
 import pandas as pd
 import pytest
 
-from conftest import ScriptedLLM, make_fake_query
+from conftest import FAKE_AS_OF, ScriptedLLM, make_fake_query
+from ration.agents.calcs import upcoming_events
 from ration.agents.data import BakeryData
 from ration.agents.round1 import run_round1
 from ration.agents.series import build_series
@@ -31,9 +32,13 @@ class Spy:
         return fake_result(length)
 
 
-def plan(agent: str, requests: list[tuple[str, str, str]]) -> dict:
+EVENTS = [e["event"] for e in upcoming_events(FAKE_AS_OF, 8)]
+
+
+def plan(agent: str, requests: list[tuple[str, str, str]], events=None) -> dict:
     return {
         "agent": agent,
+        "events_considered": EVENTS if events is None else events,
         "requests": [{"kind": k, "target": t, "reason": r} for k, t, r in requests],
         "metrics_chosen": [{"name": "m", "why": "w"}],
     }
@@ -277,3 +282,69 @@ def test_concurrent_lazy_loads_run_once(as_of, fake_query):
     assert max_inside == 1  # a shared session would raise on concurrent entry
     assert sum("sales_app_daily" in c for c in calls) == 1
     assert sum("butter_pricing" in c for c in calls) == 1
+
+
+def test_plan_that_skips_an_upcoming_event_is_sent_back(as_of, data):
+    assert EVENTS, "the fake decision instant must have events in its horizon"
+    requests = [("article_units", "galettes", "g")]
+    llm = ScriptedLLM(
+        {
+            "events": [
+                [("series_catalog", {})],
+                plan("events", requests, events=[]),
+                plan("events", requests),
+            ]
+        }
+    )
+    res = run_round1(as_of, llm, data, MemoryStore(), Spy(), agents=["events"])
+    assert "events" in res.plans
+    correction = llm.calls[-1][-1]["content"]
+    assert "events_considered" in correction and EVENTS[0] in correction
+
+
+def test_failed_agent_keeps_its_usage_and_runs_are_written_last(as_of, data):
+    order = []
+
+    class OrderedStore(MemoryStore):
+        def write_agent_runs(self, rows):
+            order.append("agent_runs")
+            super().write_agent_runs(rows)
+
+        def write_forecasts(self, rows):
+            order.append("forecasts")
+            super().write_forecasts(rows)
+
+    llm = ScriptedLLM(
+        {
+            "market": [[("series_catalog", {})]] + ["not json"] * 20,
+            "events": script("events", [("ingredient_kg", "butter", "ok")]),
+        }
+    )
+    store = OrderedStore()
+    run_round1(as_of, llm, data, store, Spy(), agents=["market", "events"])
+    failed = store.agent_runs[0]
+    assert failed["status"] == "error"
+    assert '"total": 0' not in failed["usage_json"] and failed["usage_json"] != "{}"
+    assert order == ["forecasts", "agent_runs"]  # a run is visible only once its forecasts are
+
+
+def test_crossed_or_non_finite_quantiles_never_reach_the_store(as_of, data):
+    def crossed(values, length, covariates):
+        res = fake_result(length)
+        low = LEVELS.index(0.1)
+        for step in res.quantiles:
+            step[low] = step[LEVELS.index(0.5)] + 50  # p10 above p50
+        return res
+
+    llm = ScriptedLLM({"market": script("market", [("article_units", "galettes", "g")])})
+    res = run_round1(as_of, llm, data, MemoryStore(), crossed, agents=["market"])
+    assert (res.forecasts["p10"] <= res.forecasts["p50"]).all()
+
+    def broken(values, length, covariates):
+        res = fake_result(length)
+        res.quantiles[-1][LEVELS.index(0.9)] = float("nan")
+        return res
+
+    llm = ScriptedLLM({"market": script("market", [("article_units", "galettes", "g")])})
+    res = run_round1(as_of, llm, data, MemoryStore(), broken, agents=["market"])
+    assert res.requests[0]["status"] == "failed" and res.forecasts.empty

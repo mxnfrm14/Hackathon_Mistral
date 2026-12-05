@@ -25,11 +25,24 @@ from ration.observability.tracing import (
     span,
 )
 
-MAX_ITERATIONS = 8
+MAX_ITERATIONS = 12  # the events agent alone needs about 8 tool turns before answering
 
 
 class AgentError(RuntimeError):
-    pass
+    """An agent that produced no valid output. Carries what it spent before failing."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: dict[str, int] | None = None,
+        cost_usd: float | None = None,
+        trace_id: str | None = None,
+    ):
+        super().__init__(message)
+        self.usage = usage or {}
+        self.cost_usd = cost_usd
+        self.trace_id = trace_id
 
 
 @dataclass(frozen=True)
@@ -55,10 +68,16 @@ def call_tool(registry: dict[str, Tool], ctx: Any, name: str, args: dict[str, An
     tool = registry.get(name)
     if tool is None:
         return {"error": f"unknown tool '{name}'. Available tools: {sorted(registry)}"}
+    if not isinstance(args, dict):
+        return {"error": "tool arguments must be a JSON object"}
+    if "_unparseable" in args:
+        return {"error": f"your tool arguments were not valid JSON: {args['_unparseable']!r}"}
     try:
-        return tool.fn(ctx, **(args or {}))
+        return tool.fn(ctx, **args)
     except (ValueError, KeyError, TypeError) as exc:
         return {"error": str(exc)}
+    except Exception as exc:  # a transient DB error must not kill the agent and its spend
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 @dataclass(frozen=True)
@@ -141,7 +160,10 @@ def run_agent(
     session_id: str,
     forced_fields: dict[str, Any] | None = None,
     max_iterations: int = MAX_ITERATIONS,
+    output_check: Callable[[BaseModel], str | None] | None = None,
 ) -> AgentRun:
+    """`output_check` is a deterministic rule on a schema-valid answer: it returns what is
+    wrong (sent back to the model like a validation error) or None."""
     forced_fields = forced_fields or {}
     settings = get_settings()
     schema_hint = json.dumps(spec.output_model.model_json_schema())
@@ -175,7 +197,12 @@ def run_agent(
                     reply = llm.complete(messages, tools=tools or None)
                 except Exception as exc:
                     update_root(level="ERROR", status_message=f"{type(exc).__name__}: {exc}")
-                    raise
+                    raise AgentError(
+                        f"{spec.name}: {type(exc).__name__}: {exc}",
+                        usage=usage,
+                        cost_usd=sum(costs) if costs else None,
+                        trace_id=current_trace_id(),
+                    ) from exc
                 cost = compute_cost(
                     reply.usage.get("input", 0), reply.usage.get("output", 0), settings, llm.model
                 )
@@ -230,6 +257,9 @@ def run_agent(
                 data = extract_json(reply.content)
                 data.update(forced_fields)
                 output = spec.output_model.model_validate(data)
+                problem = output_check(output) if output_check else None
+                if problem:
+                    raise ValueError(problem)
             except (ValueError, ValidationError) as exc:
                 messages.append(
                     {
@@ -266,4 +296,10 @@ def run_agent(
             return run
 
         update_root(level="ERROR", status_message="max iterations reached")
-    raise AgentError(f"{spec.name}: no valid answer after {max_iterations} iterations")
+        failed_trace_id = current_trace_id()
+    raise AgentError(
+        f"{spec.name}: no valid answer after {max_iterations} iterations",
+        usage=usage,
+        cost_usd=sum(costs) if costs else None,
+        trace_id=failed_trace_id,
+    )

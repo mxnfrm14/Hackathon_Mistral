@@ -167,3 +167,15 @@ def test_llm_exception_marks_root_error_and_propagates(monkeypatch):
         runner.run_agent(spec, "t", Boom(), ROUND1_TOOLS, None, session_id="s")
     assert obs.updates[-1]["level"] == "ERROR"
     assert "api down" in obs.updates[-1]["status_message"]
+
+
+def test_unexpected_tool_exception_goes_back_to_the_model():
+    from ration.agents.runner import Tool, call_tool
+
+    def explode(ctx):
+        raise ConnectionError("clickhouse down")
+
+    registry = {"explode": Tool("explode", "d", {"type": "object", "properties": {}}, explode)}
+    assert call_tool(registry, None, "explode", {}) == {"error": "ConnectionError: clickhouse down"}
+    assert "not valid JSON" in call_tool(registry, None, "explode", {"_unparseable": "{a"})["error"]
+    assert "error" in call_tool(registry, None, "explode", None)

@@ -58,9 +58,10 @@ smoke:
 	$(RUN) python -m ration.smoke
 
 # Agent round. PROVIDER=module:Class plugs in the real data; default is the SYNTHETIC fixture.
-AS_OF ?= 2021-12-13
+# The default date belongs to this target only: a global `AS_OF ?=` would also pin `make round1`.
+AGENTS_AS_OF := $(or $(AS_OF),2021-12-13)
 agents:
-	$(RUN) python -m ration.agents.round2 --as-of $(AS_OF) $(if $(PROVIDER),--provider $(PROVIDER))
+	$(RUN) python -m ration.agents.round2 --as-of $(AGENTS_AS_OF) --clickhouse $(if $(PROVIDER),--provider $(PROVIDER))
 
 test-live:
 	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py

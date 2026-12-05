@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -72,6 +74,31 @@ def _task_message(as_of: pd.Timestamp) -> str:
         f"Upcoming events within the horizon: {json.dumps(events)}\n"
         "Choose the series Timestral must forecast for your domain, and state your metrics."
     )
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def missing_events(plan: ForecastPlan, event_names: list[str]) -> list[str]:
+    """Upcoming events the plan does not name in `events_considered` (critical rule)."""
+    listed = " | ".join(_norm(e) for e in plan.events_considered)
+    return [e for e in event_names if _norm(e) not in listed]
+
+
+def _events_check(as_of: pd.Timestamp) -> Callable[[ForecastPlan], str | None]:
+    names = list(dict.fromkeys(e["event"] for e in upcoming_events(as_of, HORIZON_WEEKS)))
+
+    def check(plan: ForecastPlan) -> str | None:
+        missing = missing_events(plan, names)
+        if not missing:
+            return None
+        return (
+            f"events_considered must name every event in the horizon, using these exact names: "
+            f"{names}. Missing: {missing}"
+        )
+
+    return check
 
 
 def _decision_week(as_of: pd.Timestamp) -> datetime:
@@ -147,6 +174,8 @@ def _forecast_one(
                 f"forecaster returned {min(len(p) for p in paths)} steps, expected {length}"
             )
         p10, p50, p90 = (p[gap : gap + HORIZON_WEEKS] for p in paths)
+        if not all(math.isfinite(float(v)) for p in (p10, p50, p90) for v in p):
+            raise ValueError("forecaster returned a non-finite quantile")
         rows = [
             {
                 "run_id": run_id,
@@ -156,9 +185,10 @@ def _forecast_one(
                 "unit": series.unit,
                 "issued_at": issued_at,
                 "target_week": decision_week + timedelta(weeks=i),
-                "p10": float(p10[i]),
+                # keep the band ordered: quantiles can cross by a hair
+                "p10": min(float(p10[i]), float(p50[i])),
                 "p50": float(p50[i]),
-                "p90": float(p90[i]),
+                "p90": max(float(p90[i]), float(p50[i])),
                 "model_size": MODEL_SIZE,
                 "source": "timestral",
             }
@@ -224,6 +254,7 @@ def run_round1(
     now = datetime.now(UTC)
     issued_at = as_of.to_pydatetime()
     task = _task_message(as_of)
+    events_check = _events_check(as_of)
 
     def run_one(name: str):
         try:
@@ -235,6 +266,7 @@ def run_round1(
                 data,
                 session_id=run_id,
                 forced_fields={"agent": name},
+                output_check=events_check,
             )
         except Exception as exc:  # one agent failing (API error, tool bug...) must not abort
             return (
@@ -260,15 +292,19 @@ def run_round1(
         }
         if isinstance(out, AgentError):
             errors[name] = str(out)
+            if out.trace_id:
+                trace_ids[name] = out.trace_id
+            if out.cost_usd is not None:  # a failed agent still spent tokens
+                costs.append(out.cost_usd)
             run_rows.append(
                 {
                     **base,
                     "status": "error",
                     "plan_json": "",
                     "error": str(out),
-                    "usage_json": "{}",
-                    "cost_usd": None,
-                    "trace_id": "",
+                    "usage_json": json.dumps(out.usage),
+                    "cost_usd": out.cost_usd,
+                    "trace_id": out.trace_id or "",
                 }
             )
             continue
@@ -329,9 +365,11 @@ def run_round1(
                 }
             )
 
-    store.write_agent_runs(run_rows)
-    store.write_requests(request_rows)
+    # agent_runs last: it is what `latest_run` reads, so a run only becomes visible once its
+    # forecasts are stored.
     store.write_forecasts(forecast_rows)
+    store.write_requests(request_rows)
+    store.write_agent_runs(run_rows)
     tracing.flush()
     return Round1Result(
         run_id=run_id,
