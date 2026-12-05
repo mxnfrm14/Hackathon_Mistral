@@ -22,7 +22,10 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+from ration import db
+from ration.config import SEED
 from ration.events import EVENT_WINDOWS, easter_sunday, mothers_day_fr
+from ration.ingest._common import day_end_utc, reload_table
 
 REAL_START = date(2021, 1, 2)
 REAL_END = date(2022, 9, 30)
@@ -180,7 +183,9 @@ def simulated_base(
         if rows is None or (rows["is_open"] == 0).all():
             frames.append(_closed_rows([target], "simulated"))
             continue
-        rows = rows[rows["is_open"] == 1]
+        # Event products are the event layer's job: replaying the real shop's few event
+        # sales would block the layer on those days.
+        rows = rows[(rows["is_open"] == 1) & ~rows["article"].isin(_EVENT_ARTICLES)]
         noise = rng.lognormal(0, DAY_NOISE_SIGMA) * rng.lognormal(0, ARTICLE_NOISE_SIGMA, len(rows))
         if target in eves and analog not in real_eves:
             noise = noise * HOLIDAY_EVE_UPLIFT
@@ -233,6 +238,7 @@ EVENT_PRODUCTS: list[EventProduct] = [
     EventProduct("PETITS FOURS X20", "new_year_eve", 18.0, 10),
 ]
 EVENT_NOISE_SIGMA = 0.15
+_EVENT_ARTICLES = frozenset(p.article for p in EVENT_PRODUCTS)
 
 
 def _galette(day: date) -> float:
@@ -319,3 +325,44 @@ def event_layer(base: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows, columns=_BASE_COLUMNS)
+
+
+# ---------------------------------------------------------------- build and load
+
+TABLE = "sales_app_daily"
+SCHEMA_FILE = "sql/003_app_sales.sql"
+LOCAL_TZ = "Europe/Paris"
+
+
+def build(tickets: pd.DataFrame, end: date = SIM_END, seed: int = SEED) -> pd.DataFrame:
+    """Real base + replayed days up to ``end`` + event products, with issued_at and source."""
+    rng = np.random.default_rng(seed)
+    real = real_base(tickets)
+    simulated = simulated_base(real, REAL_END + timedelta(days=1), end, rng)
+    base = pd.concat([real, simulated], ignore_index=True)
+    out = pd.concat([base, event_layer(base, rng)], ignore_index=True)
+    out["source"] = np.select(
+        [out["origin"] == "real", out["event"] != ""],
+        [REAL_SOURCE, EVENT_SOURCE],
+        default=SIM_SOURCE,
+    )
+    out["issued_at"] = day_end_utc(out["sale_date"], LOCAL_TZ).to_numpy()
+    out = out.sort_values(["sale_date", "article"], ignore_index=True)
+    return out[COLUMNS]
+
+
+def load(end: date = SIM_END) -> int:
+    """Build from ``sales_tickets`` and reload ``sales_app_daily``. Returns rows written."""
+    tickets = db.query_df("SELECT sale_date, article, quantity, unit_price_eur FROM sales_tickets")
+    tickets["sale_date"] = pd.to_datetime(tickets["sale_date"]).dt.date
+    tickets["unit_price_eur"] = tickets["unit_price_eur"].astype(float)
+    return reload_table(TABLE, build(tickets, end=end), SCHEMA_FILE)
+
+
+def main() -> None:
+    n = load()
+    print(f"Loaded {n} rows into {TABLE} (real up to {REAL_END}, simulated up to {SIM_END})")
+
+
+if __name__ == "__main__":
+    main()

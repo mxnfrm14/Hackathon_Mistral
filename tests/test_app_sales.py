@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from ration.ingest._common import day_end_utc
 from ration.synth import app_sales as aps
 
 
@@ -213,3 +214,64 @@ def test_every_year_has_every_event():
             assert (y, event) in seen, (y, event)
         if y < 2026:
             assert (y, "christmas") in seen and (y, "new_year_eve") in seen
+
+
+# ---------------------------------------------------------------- Task 4: build
+
+
+def _small_tickets() -> pd.DataFrame:
+    rows = []
+    for d in pd.date_range("2021-01-02", "2021-01-12"):
+        rows += [(str(d.date()), "BAGUETTE", 300, 0.90), (str(d.date()), "CROISSANT", 80, 1.10)]
+    for d in pd.date_range("2021-12-01", "2022-01-12"):
+        rows += [(str(d.date()), "BAGUETTE", 320, 0.95)]
+    rows += [("2022-09-30", "BAGUETTE", 310, 1.00)]
+    return _tickets(rows)
+
+
+def test_build_columns_and_labels():
+    out = aps.build(_small_tickets(), end=date(2023, 1, 10), seed=42)
+    assert list(out.columns) == aps.COLUMNS
+    real = out[out["origin"] == "real"]
+    assert (real["sale_date"] <= aps.REAL_END).all()
+    assert (real["source"] == aps.REAL_SOURCE).all()
+    sim = out[out["origin"] == "simulated"]
+    assert sim["source"].str.startswith("simulated:").all()
+    assert set(out["origin"]) == {"real", "simulated"}
+    assert out["sale_date"].max() == date(2023, 1, 10)
+    # Events exist in the real years too (galettes in Jan 2021) and after.
+    galettes = out[out["article"] == "GALETTE 8 PERS"]
+    assert {d.year for d in galettes["sale_date"]} >= {2021, 2022, 2023}
+
+
+def test_build_issued_at_end_of_day():
+    out = aps.build(_small_tickets(), end=date(2022, 12, 31), seed=42)
+    expected = day_end_utc(pd.Series(out["sale_date"]), "Europe/Paris")
+    assert (out["issued_at"].to_numpy() == expected.to_numpy()).all()
+    assert (out["issued_at"] > pd.to_datetime(out["sale_date"])).all()
+
+
+def test_build_no_duplicate_day_article():
+    out = aps.build(_small_tickets(), end=date(2023, 1, 10), seed=42)
+    assert not out.duplicated(["sale_date", "article"]).any()
+
+
+def test_build_reproducible():
+    a = aps.build(_small_tickets(), end=date(2023, 1, 10), seed=42)
+    b = aps.build(_small_tickets(), end=date(2023, 1, 10), seed=42)
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_replay_leaves_event_products_to_the_event_layer():
+    # A real 24 Dec with 3 bûches must not cap the simulated 24 Dec at ~3 bûches.
+    real = aps.real_base(
+        _tickets(
+            [
+                ("2021-12-24", "BAGUETTE", 900, 0.95),
+                ("2021-12-24", "BUCHE 4PERS", 3, 14.0),
+            ]
+        )
+    )
+    out = aps.simulated_base(real, date(2025, 12, 24), date(2025, 12, 24), np.random.default_rng(0))
+    assert "BUCHE 4PERS" not in set(out["article"])
+    assert "BAGUETTE" in set(out["article"])

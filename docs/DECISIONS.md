@@ -455,3 +455,29 @@ material, labelled by `source`. Loaded by `make ingest-extra` (`src/ration/inges
 - `issued_at`: daily rows = local midnight ending the day. Favorita holidays = local midnight
   starting the holiday (announcement date unknown, so never earlier than the day itself).
   Bread Basket items = time of sale.
+
+## 2026-12-05 — App sales dataset (`sales_app_daily`)
+
+**Decided** (user request). The app reads one complete daily per-article history for one
+French bakery, 2021-01-02 → 2026-12-04, even though part of it is fictional. This is an
+exception to "sales are real, not synthetic" for this table only. Design:
+`docs/superpowers/specs/2026-12-05-app-sales-dataset-design.md`. Built by
+`make build-app-sales` (`src/ration/synth/app_sales.py`, `sql/003_app_sales.sql`).
+
+- `origin = real` (2021-01-02 → 2022-09-30): Kaggle French bakery, net daily units; junk
+  articles (`.`, `ARTICLE 295`) and refund-only days dropped.
+- `origin = simulated`, `source = simulated:analog-replay` (2022-10-01 → 2026-12-04): each day
+  replays a real day with the same weekday, nearest in the year, with lognormal noise
+  (σ 0.10 per day, 0.05 per article). Fixed-date days (24/25/31 Dec, 1 Jan, fixed public
+  holidays) replay the same date instead, so the Christmas Eve rush is kept.
+- Prices: latest real price × assumed inflation (2023 +8 %, 2024 +3 %, 2025 +2 %, 2026 +1.5 %).
+  Assumptions, not measured: replace with an INSEE index if the team gets one.
+- Day before Easter Monday / Ascension / Whit Monday: ×1.24 (ddop holiday-eve uplift).
+- `source = simulated:event-layer`: galettes (January), crêpes (Chandeleur), Easter items,
+  Mother's Day cakes, bûches (18–24 Dec), New Year's Eve items, every year, on the
+  `ration.events` windows, never on a closed day and never where the real day already sells
+  the article. Peak volumes are assumptions (e.g. 25 `GALETTE 8 PERS` on Epiphany, 35 bûches
+  on 24 Dec), listed in `EVENT_PRODUCTS`.
+- A closed day is one `__CLOSED__` row with `is_open = 0`. `issued_at` = Paris midnight
+  ending the day.
+- Favorita and Bread Basket are not used by the generator (not French, not daily per article).
