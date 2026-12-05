@@ -409,3 +409,50 @@ All fixture data is synthetic and labelled so.
 Erwan's request (2026-12-05), replacing the French, projector-sized first version.
 Error details hidden (`--client.showErrorDetails=none`); any exception shows a clean
 message.
+
+---
+
+## 2026-12-05 — Agent round on the Timestral forecasts (`src/ration/agents/`)
+
+**Decided with Erwan (2026-12-05).**
+- The pipeline that lived in `agents/` (separate uv project, stub forecast, Rungis
+  products) is **migrated into the main package**: it shares `config`, `llm`, tracing and
+  the real Timestral client, and no longer shadows `src/ration`. `agents/` is left in
+  place, untouched, until the team agrees to delete it.
+- **One round covers the whole bakery**, not one product: the planner arbitrates between
+  ingredients (shared cash, shared cold room) and staffing, and outputs one `BusinessPlan`.
+- **Events agent added** (brainstorm [Ouvert] → decided). It runs first and its note goes to
+  every specialist and to the planner. **Contrarian not kept** in this round.
+- **Data is built by a teammate.** The agents code against `DataProvider`
+  (`docs/AGENTS_DATA_CONTRACT.md`); a SYNTHETIC fixture bakery stands in until then.
+
+**Flow.** Forecasts (one Timestral call per series: sales per product, usage and price per
+ingredient, event calendar as covariates) → events agent → 5 specialists in parallel
+(yield_finance, quality, market, storage, staffing) → planner → deterministic guards →
+`PENDING_HUMAN`. JSON in `data/runs/`, ClickHouse with `--clickhouse`.
+
+**Metric choice.** Each specialist has a catalog subset (`roles.py`); the LLM chooses which
+metrics to compute and must say why (`metrics_chosen`). The arithmetic is plain Python
+(`metrics.py`), and the runner refuses a metric outside the agent's catalog. Every quoted
+number is checked against tool outputs (`numeric_grounding` score in Langfuse).
+
+**Verdicts are domain-neutral** (`ACT / WATCH / BLOCKED / CALM`) instead of the spec's
+`BUY_*`, because Staffing and Storage verdicts are not about buying. The planner decides
+`ACT` or `NO_ACTION`; spec decisions (BUY_NOW, STAGGER...) become per-recommendation text.
+
+**Guards (outside the LLM).** Unanimous CALM → NO_ACTION; purchase of an item a brief marks
+BLOCKED → removed and put on the watch list; unknown items removed; quantity above free zone
+capacity flagged; specialist or planner silent on an event in the horizon flagged; missing
+brief or events note flagged; status forced to PENDING_HUMAN.
+
+**First live check of step 0 (fixture data, real Timestral, as_of 2021-12-13).** 19 series in
+4.5 s. Galette weeks forecast at ~1.06x January 2021; bûche forecast at **0** for Christmas
+because the history starts in January 2021 (the model never saw a Christmas). That is the
+case the events agent exists for: it must report `forecast_captures_it = UNKNOWN/NO`.
+
+**Not done.** No live LLM run yet (no `.env` on this machine). UI still reads the old
+`agents/` JSON shape; the new `data/runs/round-*.json` shape needs an adapter in
+`ration.ui.sources`. School holidays and the August closure are still absent from the
+calendar.
+
+**Reversal cost.** Low: `run_round` is one function; the provider seam isolates the data.

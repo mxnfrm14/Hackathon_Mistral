@@ -13,7 +13,7 @@ RUN := $(UV) run
 export PYTHONPATH := src
 
 .DEFAULT_GOAL := help
-.PHONY: help setup synth forecast test lint backtest check smoke test-live clean
+.PHONY: help setup synth forecast test lint backtest check smoke agents test-live clean
 
 help:
 	@echo "make setup      install dependencies with uv and create .env from the template"
@@ -24,6 +24,7 @@ help:
 	@echo "make backtest   run the validation slice and write reports/backtest.md"
 	@echo "make check      check that ClickHouse, Langfuse and Mistral answer"
 	@echo "make smoke      run one traced agent through all services (synthetic data)"
+	@echo "make agents     run the agent round on Timestral forecasts (AS_OF=YYYY-MM-DD, costs tokens)"
 	@echo "make test-live  run the live end-to-end test (costs a few tokens)"
 	@echo "make clean      remove generated data, figures and caches"
 
@@ -51,6 +52,11 @@ check:
 
 smoke:
 	$(RUN) python -m ration.smoke
+
+# Agent round. PROVIDER=module:Class plugs in the real data; default is the SYNTHETIC fixture.
+AS_OF ?= 2021-12-13
+agents:
+	$(RUN) python -m ration.agents --as-of $(AS_OF) $(if $(PROVIDER),--provider $(PROVIDER))
 
 test-live:
 	RUN_INTEGRATION=1 $(RUN) pytest -v tests/test_smoke_integration.py

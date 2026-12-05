@@ -79,9 +79,10 @@
   5. **Personnel** (nouveau)
 - **[Proposé]** Chaque agent dispose d'un **catalogue de métriques** (taux de perte, trésorerie engagée, saturation du stock, etc.). Il **choisit** celles qu'il calcule et justifie son choix, le tout tracé dans Langfuse.
 - **[Proposé]** Un **calendrier des événements** accessible à tous : Épiphanie, Chandeleur, Pâques, fête des mères, Noël, vacances scolaires, jours fériés, fermeture d'août. Chaque agent doit dire quels événements tombent dans les 8 semaines et leur impact sur son domaine.
+- **[Décidé]** Agent **Événements** : passe en premier, étudie l'effet de chaque événement sur les ventes de l'an passé, vérifie si la prévision Timestral le capte, et produit une note pour les autres agents.
+- **[Décidé]** Un run couvre **toute la boulangerie** ; l'agent final produit un plan business unique (achats + renfort).
+- **[Décidé]** Pas de **Contradicteur** dans ce round.
 - **[Ouvert]** Autres agents envisagés :
-  - **Événements** *(recommandé)* : passe en premier, étudie l'effet de chaque événement sur les ventes de l'an passé, et produit une note pour les autres agents.
-  - **Contradicteur** : relit les conclusions et cherche la faille. Un appel de plus à chaque run.
   - **Météo** : nécessite une source de données en plus, gain incertain.
 
 ## 7. Backtest

@@ -23,6 +23,7 @@ from ration.config import get_settings
 __all__ = [
     "agent_trace",
     "current_trace_id",
+    "enabled",
     "flush",
     "get_langfuse",
     "observe",
@@ -41,6 +42,12 @@ def get_langfuse() -> Langfuse:
         secret_key=s.langfuse_secret_key,
         base_url=s.langfuse_base_url,
     )
+
+
+def enabled() -> bool:
+    """True when Langfuse keys are configured (tracing is then on by default)."""
+    s = get_settings()
+    return bool(s.langfuse_public_key and s.langfuse_secret_key)
 
 
 def current_trace_id() -> str | None:
