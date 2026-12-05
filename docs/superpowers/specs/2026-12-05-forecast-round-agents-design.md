@@ -77,7 +77,7 @@ pipeline (`src/ration`: ClickHouse, Timestral client, events calendar, Langfuse 
 
 | Source | Use | Notes |
 |---|---|---|
-| `sales_app_daily` | units per article per day | `origin` real/simulated, `event` column |
+| `sales_app_daily` | units per article per day — **the only sales source** (not `sales_tickets`, `sales_daily` or the external datasets) | `origin` real/simulated, `event` column |
 | `butter_pricing`, `egg_pricing`, `milk_pricing`, `sugar_pricing`, `flour_indice` | ingredient prices | text columns; some fields hex-encoded latin-1; `sugar_pricing` has its header as a row; flour index stops 2025-01 |
 | `stock_levels` (new) | current stock per ingredient | **fictional** initial values, `is_fictional = 1` |
 | `ration.events` | calendar | known in advance, not leakage |
