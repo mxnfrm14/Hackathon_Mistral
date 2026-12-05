@@ -37,8 +37,8 @@ class Settings:
     # Mistral
     mistral_api_key: str | None
     mistral_model: str
-    # Prices in EUR per million tokens, used for cost per run. Fill them from Mistral's
-    # pricing page for the model in use; when unset, no cost is sent to Langfuse.
+    # Prices in USD per million tokens for `mistral_model` (Langfuse shows costs in USD).
+    # From docs.mistral.ai/inference/pricing; when unset, no cost is sent to Langfuse.
     mistral_price_input_per_mtok: float | None
     mistral_price_output_per_mtok: float | None
 

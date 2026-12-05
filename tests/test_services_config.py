@@ -56,3 +56,22 @@ def test_run_sql_file_splits_statements(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "command", lambda stmt, parameters=None: seen.append(stmt))
     assert db.run_sql_file(sql) == 2
     assert seen == ["CREATE TABLE a (x Int8) ENGINE = Memory", "SELECT 1"]
+
+
+def test_compute_cost_none_for_other_model(clean_env):
+    clean_env.setenv("MISTRAL_PRICE_INPUT_PER_MTOK", "2")
+    clean_env.setenv("MISTRAL_PRICE_OUTPUT_PER_MTOK", "6")
+    assert llm.compute_cost(1000, 500, config.get_settings(), "mistral-small-latest") is None
+
+
+def test_text_skips_reasoning_chunks():
+    from types import SimpleNamespace as NS
+
+    chunks = [
+        NS(type="thinking", thinking=[]),
+        NS(type="text", text="Sales "),
+        NS(type="text", text="rise."),
+    ]
+    response = NS(choices=[NS(message=NS(content=chunks))])
+    assert llm.text(response) == "Sales rise."
+    assert llm.text(NS(choices=[NS(message=NS(content="plain"))])) == "plain"

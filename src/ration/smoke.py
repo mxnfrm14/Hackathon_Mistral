@@ -15,8 +15,6 @@ import pandas as pd
 from ration import db, llm
 from ration.observability.tracing import agent_trace, current_trace_id, flush, trace_url
 
-SMOKE_MODEL = "mistral-small-latest"  # cheapest model, enough for a connectivity test
-
 
 def _synthetic_sales(run_id: str, as_of: datetime) -> pd.DataFrame:
     """7 days known at `as_of`, plus 1 row issued after it that must never be read."""
@@ -75,11 +73,11 @@ def run(as_of: datetime | None = None) -> dict:
                 },
             ],
             name="smoke_agent.chat",
-            model=SMOKE_MODEL,
-            max_tokens=60,
+            max_tokens=1000,
+            reasoning_effort="low",
             temperature=0,
         )
-        answer = response.choices[0].message.content
+        answer = llm.text(response)
         trace_id = current_trace_id() or ""
 
         db.insert_df(
@@ -91,7 +89,7 @@ def run(as_of: datetime | None = None) -> dict:
                         "created_at": datetime.now(UTC),
                         "as_of": as_of,
                         "agent": "smoke_agent",
-                        "model": SMOKE_MODEL,
+                        "model": response.model,
                         "output": answer,
                         "prompt_tokens": response.usage.prompt_tokens or 0,
                         "completion_tokens": response.usage.completion_tokens or 0,
