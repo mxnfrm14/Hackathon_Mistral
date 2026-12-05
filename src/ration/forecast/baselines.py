@@ -47,10 +47,7 @@ class PersistenceClient:
 
         last_value = float(rows["value"].iloc[-1])
         sigma = np.array(
-            [
-                log_sigma(rows["value"].to_numpy(), step)
-                for step in range(1, horizon_weeks + 1)
-            ]
+            [log_sigma(rows["value"].to_numpy(), step) for step in range(1, horizon_weeks + 1)]
         )
         weeks = target_weeks(rows["week_start"].iloc[-1], horizon_weeks)
         frame = make_forecast_frame(weeks, np.full(horizon_weeks, last_value), sigma)
@@ -97,10 +94,7 @@ class SeasonalNaiveClient:
             centres.append(float(known[reference]))
 
         sigma = np.array(
-            [
-                log_sigma(rows["value"].to_numpy(), step)
-                for step in range(1, horizon_weeks + 1)
-            ]
+            [log_sigma(rows["value"].to_numpy(), step) for step in range(1, horizon_weeks + 1)]
         )
         frame = make_forecast_frame(weeks, np.array(centres), sigma)
         return validate_forecast_frame(frame, horizon_weeks)

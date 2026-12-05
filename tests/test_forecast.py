@@ -40,9 +40,7 @@ def origin(market: pd.DataFrame) -> pd.Timestamp:
     return _issued_at(market, "strawberries", ORIGIN_WEEK)
 
 
-@pytest.mark.parametrize(
-    "client_class", [PersistenceClient, SeasonalNaiveClient, SpotClient]
-)
+@pytest.mark.parametrize("client_class", [PersistenceClient, SeasonalNaiveClient, SpotClient])
 @pytest.mark.parametrize("variable", ["demand_kg", "purchase_price_eur"])
 def test_every_baseline_honours_the_frame_contract(
     client_class, variable: str, market: pd.DataFrame, origin: pd.Timestamp
@@ -61,9 +59,7 @@ def test_every_baseline_honours_the_frame_contract(
     assert targets[0] > origin.date()
 
 
-@pytest.mark.parametrize(
-    "client_class", [PersistenceClient, SeasonalNaiveClient, SpotClient]
-)
+@pytest.mark.parametrize("client_class", [PersistenceClient, SeasonalNaiveClient, SpotClient])
 @pytest.mark.parametrize("variable", ["demand_kg", "purchase_price_eur"])
 def test_predictions_ignore_rows_published_after_the_decision(
     client_class, variable: str, market: pd.DataFrame, origin: pd.Timestamp
@@ -76,36 +72,22 @@ def test_predictions_ignore_rows_published_after_the_decision(
     """
     truncated = market.loc[market["issued_at"] <= origin].reset_index(drop=True)
 
-    with_future = client_class(market).forecast(
-        "strawberries", variable, origin, HORIZON
-    )
-    without_future = client_class(truncated).forecast(
-        "strawberries", variable, origin, HORIZON
-    )
+    with_future = client_class(market).forecast("strawberries", variable, origin, HORIZON)
+    without_future = client_class(truncated).forecast("strawberries", variable, origin, HORIZON)
     pd.testing.assert_frame_equal(with_future, without_future)
 
 
-def test_persistence_repeats_the_last_value(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
-    frame = PersistenceClient(market).forecast(
-        "leeks", "demand_kg", origin, HORIZON
-    )
+def test_persistence_repeats_the_last_value(market: pd.DataFrame, origin: pd.Timestamp) -> None:
+    frame = PersistenceClient(market).forecast("leeks", "demand_kg", origin, HORIZON)
     assert frame["p50"].nunique() == 1
 
 
-def test_spot_repeats_the_current_price(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
-    frame = SpotClient(market).forecast(
-        "flour", "purchase_price_eur", origin, HORIZON
-    )
+def test_spot_repeats_the_current_price(market: pd.DataFrame, origin: pd.Timestamp) -> None:
+    frame = SpotClient(market).forecast("flour", "purchase_price_eur", origin, HORIZON)
     assert frame["p50"].nunique() == 1
 
 
-def test_seasonal_naive_repeats_last_year(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
+def test_seasonal_naive_repeats_last_year(market: pd.DataFrame, origin: pd.Timestamp) -> None:
     leeks = market.loc[market["product"] == "leeks"].sort_values("week_start")
     known = dict(zip(leeks["week_start"], leeks["demand_kg"], strict=True))
 
@@ -124,9 +106,7 @@ def test_naive_datetime_is_rejected(market: pd.DataFrame) -> None:
         )
 
 
-def test_unknown_variable_is_rejected(
-    market: pd.DataFrame, origin: pd.Timestamp
-) -> None:
+def test_unknown_variable_is_rejected(market: pd.DataFrame, origin: pd.Timestamp) -> None:
     with pytest.raises(ValueError, match="unknown variable"):
         PersistenceClient(market).forecast("leeks", "price_eur", origin, HORIZON)
 

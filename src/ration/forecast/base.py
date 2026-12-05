@@ -125,9 +125,7 @@ def visible_rows(
     rows = history.loc[history["product"] == product]
     rows = rows.loc[rows["issued_at"] <= as_of]
     if rows.empty:
-        raise ValueError(
-            f"no history for {product!r} at or before {as_of.isoformat()}"
-        )
+        raise ValueError(f"no history for {product!r} at or before {as_of.isoformat()}")
 
     out = pd.DataFrame(
         {
@@ -196,9 +194,7 @@ def validate_forecast_frame(frame: pd.DataFrame, horizon_weeks: int) -> pd.DataF
     if missing:
         raise ValueError(f"forecast frame missing columns {missing}")
     if len(frame) != horizon_weeks:
-        raise ValueError(
-            f"forecast frame has {len(frame)} rows, expected {horizon_weeks}"
-        )
+        raise ValueError(f"forecast frame has {len(frame)} rows, expected {horizon_weeks}")
 
     out = frame.loc[:, list(FORECAST_COLUMNS)].copy()
     for column in ("p10", "p50", "p90"):
